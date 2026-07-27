@@ -34,3 +34,10 @@
 - **Context:** Portfolio clarity matters more than generator convenience; expression precedence is non-trivial.
 - **Decision:** Implement a hand-written lexer and recursive-descent statement parser with a Pratt parser for expressions. Keep parsing free of catalog lookups.
 - **Consequences:** More code to maintain, but architecture and error spans stay explicit. Semantic analysis can evolve independently in Phase 3+.
+
+## ADR-0006: In-memory execution before persistence
+
+- **Status:** Accepted (Phase 3)
+- **Context:** Disk formats, buffer pools, and recovery add complexity that obscures SQL/catalog bugs.
+- **Decision:** Execute `CREATE TABLE` / `INSERT` / `SELECT` against a process-local catalog and heap table first. Keep the database path in the public API for later persistence.
+- **Consequences:** End-to-end SQL works early; data is ephemeral until Phase 4–5.

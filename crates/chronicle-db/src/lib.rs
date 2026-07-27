@@ -1,14 +1,15 @@
 //! Public library API for ChronicleDB.
 //!
-//! The façade opens a database path, validates SQL through the parser, and will
-//! execute statements once the in-memory/storage engines are wired. Parsing
-//! errors surface immediately; successful parses still return
-//! [`Error::NotImplemented`] until Phase 3+.
+//! Phase 3 executes `CREATE TABLE`, `INSERT`, and `SELECT` against an in-memory
+//! catalog. Persistence arrives in later phases; the database path is recorded
+//! for forward compatibility.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
+use chronicle_catalog::Catalog;
+use chronicle_query::{execute_statement, ExecResult};
 use chronicle_sql::{parse_sql, Statement};
 use tracing::{debug, info};
 
@@ -78,23 +79,23 @@ impl QueryResult {
 
 /// An open ChronicleDB database handle.
 ///
-/// The handle records the path and configuration. Persistence and SQL execution
-/// are added in later phases; Phase 2 validates SQL syntax on execute/query.
+/// Phase 3 stores table data in memory. Closing the handle discards it.
 #[derive(Debug)]
 pub struct Database {
     path: PathBuf,
     config: DatabaseConfig,
+    catalog: Catalog,
 }
 
 impl Database {
     /// Opens a database at `path` with default configuration.
     ///
-    /// Phase 1 records the path and does not create or validate on-disk files.
+    /// Phase 3 records the path and creates an empty in-memory catalog. No
+    /// on-disk files are created yet.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Internal`] when `page_size` would be invalid (not used
-    /// for the default path). Future phases will return I/O and format errors.
+    /// Returns [`Error::Internal`] when configuration is invalid.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_config(path, DatabaseConfig::default())
     }
@@ -113,7 +114,11 @@ impl Database {
 
         let path = path.as_ref().to_path_buf();
         info!(path = %path.display(), page_size = config.page_size, "opening database");
-        Ok(Self { path, config })
+        Ok(Self {
+            path,
+            config,
+            catalog: Catalog::new(),
+        })
     }
 
     /// Returns the configured database path.
@@ -128,41 +133,60 @@ impl Database {
         &self.config
     }
 
-    /// Executes SQL that does not necessarily return rows.
+    /// Returns table names in creation order.
+    #[must_use]
+    pub fn table_names(&self) -> Vec<String> {
+        self.catalog.table_names()
+    }
+
+    /// Returns a human-readable schema for `table`, if it exists.
+    #[must_use]
+    pub fn table_schema(&self, table: &str) -> Option<String> {
+        self.catalog
+            .table(table)
+            .map(chronicle_catalog::Table::schema_display)
+    }
+
+    /// Executes SQL statements (DDL/DML and SELECT).
     ///
-    /// Phase 2 parses and validates syntax, then returns
-    /// [`Error::NotImplemented`] because execution is not wired yet.
+    /// When the script contains multiple statements, each runs in order. The
+    /// returned value is the result of the last statement.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Sql`] for lex/parse failures, or
-    /// [`Error::NotImplemented`] after a successful parse.
-    pub fn execute(&self, sql: &str) -> Result<StatementResult> {
+    /// Returns parse, catalog, constraint, or query errors.
+    pub fn execute(&mut self, sql: &str) -> Result<StatementResult> {
         debug!(sql_len = sql.len(), "execute requested");
         let script = parse_sql(sql)?;
         if script.statements.is_empty() {
             return Err(Error::Sql("expected a SQL statement".to_owned()));
         }
-        debug!(statements = script.statements.len(), "sql parsed");
-        Err(Error::NotImplemented("SQL execution"))
+
+        let mut last = ExecResult::Done { rows_affected: 0 };
+        for statement in &script.statements {
+            last = execute_statement(&mut self.catalog, statement)?;
+        }
+        Ok(map_exec_result(last))
     }
 
-    /// Executes a SQL query and returns rows.
-    ///
-    /// Phase 2 requires a single `SELECT` statement that parses successfully.
+    /// Executes a single `SELECT` and returns rows.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Sql`] for lex/parse failures or non-SELECT statements,
-    /// or [`Error::NotImplemented`] after a successful parse.
-    pub fn query(&self, sql: &str) -> Result<QueryResult> {
+    /// Returns parse errors, rejects non-SELECT scripts, and propagates
+    /// execution failures.
+    pub fn query(&mut self, sql: &str) -> Result<QueryResult> {
         debug!(sql_len = sql.len(), "query requested");
         let script = parse_sql(sql)?;
         match script.statements.as_slice() {
             [] => Err(Error::Sql("expected a SQL statement".to_owned())),
-            [Statement::Select(_select)] => {
-                debug!("select parsed");
-                Err(Error::NotImplemented("SQL query execution"))
+            [Statement::Select(_)] => {
+                match execute_statement(&mut self.catalog, &script.statements[0])? {
+                    ExecResult::Rows { columns, rows } => Ok(QueryResult { columns, rows }),
+                    ExecResult::Done { .. } => Err(Error::Internal(
+                        "SELECT produced a non-row result".to_owned(),
+                    )),
+                }
             }
             [other] => Err(Error::Sql(format!(
                 "query() expects a SELECT statement, found {}",
@@ -174,14 +198,21 @@ impl Database {
         }
     }
 
-    /// Closes the database handle.
+    /// Closes the database handle and drops in-memory state.
     ///
     /// # Errors
     ///
-    /// Phase 1 never fails. Later phases may return flush or I/O errors.
+    /// Phase 3 never fails. Later phases may return flush or I/O errors.
     pub fn close(self) -> Result<()> {
         info!(path = %self.path.display(), "closing database");
         Ok(())
+    }
+}
+
+fn map_exec_result(result: ExecResult) -> StatementResult {
+    match result {
+        ExecResult::Done { rows_affected } => StatementResult::Done { rows_affected },
+        ExecResult::Rows { columns, rows } => StatementResult::Rows(QueryResult { columns, rows }),
     }
 }
 
@@ -201,7 +232,7 @@ mod tests {
     #[test]
     fn open_close_round_trip() {
         let tmp = temp_db_dir();
-        let path = tmp.db_path("phase1.db");
+        let path = tmp.db_path("phase3.db");
         let db = Database::open(&path).expect("open");
         assert_eq!(db.path(), path.as_path());
         assert_eq!(db.config().page_size, DEFAULT_PAGE_SIZE);
@@ -218,25 +249,54 @@ mod tests {
     }
 
     #[test]
-    fn execute_parses_then_not_implemented() {
+    fn end_to_end_sql() {
         let tmp = temp_db_dir();
-        let path = tmp.db_path("nyi.db");
-        let db = Database::open(&path).expect("open");
+        let path = tmp.db_path("e2e.db");
+        let mut db = Database::open(&path).expect("open");
+
+        db.execute(
+            "CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                active BOOLEAN NOT NULL
+            );",
+        )
+        .expect("create");
+
+        let inserted = db
+            .execute(
+                "INSERT INTO users VALUES
+                    (1, 'Asha', true),
+                    (2, 'Bea', false),
+                    (3, 'Cora', true);",
+            )
+            .expect("insert");
         assert!(matches!(
-            db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY);"),
-            Err(Error::NotImplemented(_))
+            inserted,
+            StatementResult::Done { rows_affected: 3 }
         ));
-        assert!(matches!(
-            db.query("SELECT id FROM t;"),
-            Err(Error::NotImplemented(_))
-        ));
+
+        let result = db
+            .query("SELECT name FROM users WHERE active = true ORDER BY name;")
+            .expect("query");
+        assert_eq!(result.columns, vec!["name".to_owned()]);
+        assert_eq!(
+            result.rows,
+            vec![
+                vec![Value::Text("Asha".into())],
+                vec![Value::Text("Cora".into())],
+            ]
+        );
+
+        assert_eq!(db.table_names(), vec!["users".to_owned()]);
+        assert!(db.table_schema("users").unwrap().contains("PRIMARY KEY"));
     }
 
     #[test]
     fn execute_surfaces_parse_errors() {
         let tmp = temp_db_dir();
         let path = tmp.db_path("bad-sql.db");
-        let db = Database::open(&path).expect("open");
+        let mut db = Database::open(&path).expect("open");
         let err = db.execute("SELEKT * FROM t").expect_err("bad sql");
         assert!(matches!(err, Error::Sql(_)));
     }
@@ -245,7 +305,8 @@ mod tests {
     fn query_rejects_non_select() {
         let tmp = temp_db_dir();
         let path = tmp.db_path("non-select.db");
-        let db = Database::open(&path).expect("open");
+        let mut db = Database::open(&path).expect("open");
+        db.execute("CREATE TABLE t (id INTEGER);").unwrap();
         let err = db
             .query("INSERT INTO t VALUES (1);")
             .expect_err("not select");

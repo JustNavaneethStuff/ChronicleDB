@@ -124,7 +124,10 @@ dependencies = [
 name = "chronicle-query"
 version = "0.1.0"
 dependencies = [
+ "chronicle-catalog",
  "chronicle-common",
+ "chronicle-sql",
+ "chronicle-test-support",
 ]
 
 [[package]]

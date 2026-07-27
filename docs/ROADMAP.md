@@ -12,7 +12,7 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Formatting, Clippy, CI
 - [x] README and architecture foundation
 
-## Phase 2 — SQL lexer and parser (current)
+## Phase 2 — SQL lexer and parser
 
 - [x] Tokenizer with source spans
 - [x] Hand-written recursive-descent / Pratt parser
@@ -20,11 +20,13 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Parser error quality and tests
 - [x] Wire parse validation through `Database::execute` / `query`
 
-## Phase 3 — In-memory execution prototype
+## Phase 3 — In-memory execution prototype (current)
 
-- In-memory catalog and tables
-- Create / insert / select with filter and projection
-- End-to-end SQL before disk complexity
+- [x] In-memory catalog and tables
+- [x] Create / insert / select with filter and projection
+- [x] ORDER BY / LIMIT / OFFSET, constraint checks
+- [x] Interactive CLI REPL (`.help`, `.tables`, `.schema`, `.quit`)
+- [x] End-to-end SQL before disk complexity
 
 ## Phase 4 — Page and file storage
 
