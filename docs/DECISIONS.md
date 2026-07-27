@@ -41,3 +41,10 @@
 - **Context:** Disk formats, buffer pools, and recovery add complexity that obscures SQL/catalog bugs.
 - **Decision:** Execute `CREATE TABLE` / `INSERT` / `SELECT` against a process-local catalog and heap table first. Keep the database path in the public API for later persistence.
 - **Consequences:** End-to-end SQL works early; data is ephemeral until Phase 4–5.
+
+## ADR-0007: Hand-designed slotted pages and CRC-32
+
+- **Status:** Accepted (Phase 4)
+- **Context:** Portfolio clarity and deterministic on-disk layouts matter more than serializer convenience.
+- **Decision:** Use fixed little-endian page/file headers, slotted heap pages, stable `RecordId`s with tombstone slots, and CRC-32 checks. Document every offset in `docs/STORAGE_FORMAT.md`.
+- **Consequences:** More encoding code to maintain; corruption is detectable; SQL still uses in-memory tables until Phase 5 wires heap persistence.

@@ -8,7 +8,7 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 3)
+## Feature status (Phase 4)
 
 | Area | Status |
 | --- | --- |
@@ -16,10 +16,10 @@ Building a small database is one of the best ways to learn systems programming e
 | Shared IDs, `Value`, typed errors | Done |
 | Public `Database` API | Done |
 | Interactive CLI REPL | Done |
-| CI (fmt, Clippy, tests, release) | Done |
 | SQL lexer / parser | Done |
 | In-memory `CREATE` / `INSERT` / `SELECT` | Done |
-| Persistent storage | Phase 4+ |
+| Slotted pages + file manager | Done |
+| Persistent catalog/heap via SQL | Phase 5 |
 | Indexes, planner, WAL, recovery | Later phases |
 
 ## Example (target experience)
@@ -35,7 +35,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 3 executes `CREATE TABLE`, `INSERT`, and `SELECT` in memory. Data is not persisted across process restarts yet.
+Phase 4 adds on-disk pages and a file manager. SQL still executes in memory; Phase 5 will persist tables through the storage engine.
 
 ## Architecture
 
@@ -160,15 +160,14 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 ## Known limitations
 
-- Data is in-memory only; closing the process loses tables/rows.
-- No indexes, transactions, WAL, or crash recovery yet.
+- SQL table data is still in-memory only (storage engine is not wired to the executor yet).
+- No buffer pool, indexes, transactions, WAL, or crash recovery yet.
 - No `UPDATE` / `DELETE` / joins / aggregates yet.
-- `Database::open` does not create or load on-disk files yet.
-- Not crash-safe; not production-ready.
+- Not crash-safe for SQL data; not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 4 — page and file storage**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 5 — persistent catalog and heap tables**.
 
 ## License
 
