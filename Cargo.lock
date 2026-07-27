@@ -132,6 +132,7 @@ name = "chronicle-sql"
 version = "0.1.0"
 dependencies = [
  "chronicle-common",
+ "thiserror",
 ]
 
 [[package]]

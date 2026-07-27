@@ -2,7 +2,7 @@
 
 Development proceeds in independently reviewable phases. The workspace must remain compilable and testable after every phase.
 
-## Phase 1 — Workspace and core types (current)
+## Phase 1 — Workspace and core types
 
 - [x] Cargo workspace and crate boundaries
 - [x] Shared identifiers and `Value`
@@ -12,12 +12,13 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Formatting, Clippy, CI
 - [x] README and architecture foundation
 
-## Phase 2 — SQL lexer and parser
+## Phase 2 — SQL lexer and parser (current)
 
-- Tokenizer with source spans
-- Hand-written recursive-descent / Pratt parser
-- AST for `CREATE TABLE`, `INSERT`, basic `SELECT`
-- Parser error quality and tests
+- [x] Tokenizer with source spans
+- [x] Hand-written recursive-descent / Pratt parser
+- [x] AST for `CREATE TABLE`, `INSERT`, basic `SELECT`
+- [x] Parser error quality and tests
+- [x] Wire parse validation through `Database::execute` / `query`
 
 ## Phase 3 — In-memory execution prototype
 
@@ -65,4 +66,4 @@ Development proceeds in independently reviewable phases. The workspace must rema
 
 ## Fuzz-readiness
 
-Parser and storage decoding APIs will be structured for later `cargo-fuzz` integration (tracked here; not started).
+`tokenize` / `parse` accept `&str` and return structured errors without panicking, which keeps the door open for later `cargo-fuzz` integration (not started).

@@ -8,7 +8,7 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 1)
+## Feature status (Phase 2)
 
 | Area | Status |
 | --- | --- |
@@ -17,7 +17,7 @@ Building a small database is one of the best ways to learn systems programming e
 | Public `Database` API skeleton | Done |
 | CLI with `--help` / `--version` | Done |
 | CI (fmt, Clippy, tests, release) | Done |
-| SQL lexer / parser | Phase 2 |
+| SQL lexer / parser (`CREATE TABLE`, `INSERT`, `SELECT`) | Done |
 | In-memory execution | Phase 3 |
 | Persistent storage | Phase 4+ |
 | Indexes, planner, WAL, recovery | Later phases |
@@ -35,7 +35,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 1 does not execute SQL yet. The library returns `Error::NotImplemented` for `execute` / `query`.
+Phase 2 parses SQL in `execute` / `query` and returns `Error::Sql` on syntax errors. Successful parses still return `Error::NotImplemented` until execution lands in Phase 3.
 
 ## Architecture
 
@@ -145,14 +145,16 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 ## Known limitations
 
-- No SQL execution, persistence, indexes, transactions, or WAL yet.
+- SQL is parsed but not executed yet.
+- No persistence, indexes, transactions, or WAL yet.
 - `Database::open` records a path only; it does not create files.
 - Interactive shell is a status stub, not a REPL.
+- No semantic analysis (unknown tables/columns are not diagnosed at parse time).
 - Not crash-safe; not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 2 — SQL lexer and parser**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 3 — in-memory execution prototype**.
 
 ## License
 

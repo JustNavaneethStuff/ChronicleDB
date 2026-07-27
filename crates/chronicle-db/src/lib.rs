@@ -1,13 +1,15 @@
 //! Public library API for ChronicleDB.
 //!
-//! Phase 1 provides a stable façade: open/close a database path, configuration,
-//! and typed result shapes. SQL execution returns [`Error::NotImplemented`]
-//! until later phases wire the engine.
+//! The façade opens a database path, validates SQL through the parser, and will
+//! execute statements once the in-memory/storage engines are wired. Parsing
+//! errors surface immediately; successful parses still return
+//! [`Error::NotImplemented`] until Phase 3+.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
+use chronicle_sql::{parse_sql, Statement};
 use tracing::{debug, info};
 
 pub use chronicle_common::{
@@ -76,8 +78,8 @@ impl QueryResult {
 
 /// An open ChronicleDB database handle.
 ///
-/// The Phase 1 handle records the path and configuration only. Persistence and
-/// SQL execution are added in later phases.
+/// The handle records the path and configuration. Persistence and SQL execution
+/// are added in later phases; Phase 2 validates SQL syntax on execute/query.
 #[derive(Debug)]
 pub struct Database {
     path: PathBuf,
@@ -128,22 +130,48 @@ impl Database {
 
     /// Executes SQL that does not necessarily return rows.
     ///
+    /// Phase 2 parses and validates syntax, then returns
+    /// [`Error::NotImplemented`] because execution is not wired yet.
+    ///
     /// # Errors
     ///
-    /// Always returns [`Error::NotImplemented`] in Phase 1.
+    /// Returns [`Error::Sql`] for lex/parse failures, or
+    /// [`Error::NotImplemented`] after a successful parse.
     pub fn execute(&self, sql: &str) -> Result<StatementResult> {
         debug!(sql_len = sql.len(), "execute requested");
+        let script = parse_sql(sql)?;
+        if script.statements.is_empty() {
+            return Err(Error::Sql("expected a SQL statement".to_owned()));
+        }
+        debug!(statements = script.statements.len(), "sql parsed");
         Err(Error::NotImplemented("SQL execution"))
     }
 
     /// Executes a SQL query and returns rows.
     ///
+    /// Phase 2 requires a single `SELECT` statement that parses successfully.
+    ///
     /// # Errors
     ///
-    /// Always returns [`Error::NotImplemented`] in Phase 1.
+    /// Returns [`Error::Sql`] for lex/parse failures or non-SELECT statements,
+    /// or [`Error::NotImplemented`] after a successful parse.
     pub fn query(&self, sql: &str) -> Result<QueryResult> {
         debug!(sql_len = sql.len(), "query requested");
-        Err(Error::NotImplemented("SQL query execution"))
+        let script = parse_sql(sql)?;
+        match script.statements.as_slice() {
+            [] => Err(Error::Sql("expected a SQL statement".to_owned())),
+            [Statement::Select(_select)] => {
+                debug!("select parsed");
+                Err(Error::NotImplemented("SQL query execution"))
+            }
+            [other] => Err(Error::Sql(format!(
+                "query() expects a SELECT statement, found {}",
+                statement_kind(other)
+            ))),
+            _ => Err(Error::Sql(
+                "query() expects a single SELECT statement".to_owned(),
+            )),
+        }
     }
 
     /// Closes the database handle.
@@ -154,6 +182,14 @@ impl Database {
     pub fn close(self) -> Result<()> {
         info!(path = %self.path.display(), "closing database");
         Ok(())
+    }
+}
+
+fn statement_kind(statement: &Statement) -> &'static str {
+    match statement {
+        Statement::CreateTable(_) => "CREATE TABLE",
+        Statement::Insert(_) => "INSERT",
+        Statement::Select(_) => "SELECT",
     }
 }
 
@@ -182,18 +218,38 @@ mod tests {
     }
 
     #[test]
-    fn execute_and_query_are_not_implemented() {
+    fn execute_parses_then_not_implemented() {
         let tmp = temp_db_dir();
         let path = tmp.db_path("nyi.db");
         let db = Database::open(&path).expect("open");
         assert!(matches!(
-            db.execute("SELECT 1"),
+            db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY);"),
             Err(Error::NotImplemented(_))
         ));
         assert!(matches!(
-            db.query("SELECT 1"),
+            db.query("SELECT id FROM t;"),
             Err(Error::NotImplemented(_))
         ));
+    }
+
+    #[test]
+    fn execute_surfaces_parse_errors() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("bad-sql.db");
+        let db = Database::open(&path).expect("open");
+        let err = db.execute("SELEKT * FROM t").expect_err("bad sql");
+        assert!(matches!(err, Error::Sql(_)));
+    }
+
+    #[test]
+    fn query_rejects_non_select() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("non-select.db");
+        let db = Database::open(&path).expect("open");
+        let err = db
+            .query("INSERT INTO t VALUES (1);")
+            .expect_err("not select");
+        assert!(matches!(err, Error::Sql(_)));
     }
 
     #[test]
