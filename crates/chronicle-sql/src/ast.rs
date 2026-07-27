@@ -21,6 +21,10 @@ pub enum Statement {
     Insert(InsertStmt),
     /// `SELECT ...` (boxed to keep [`Statement`] smaller).
     Select(Box<SelectStmt>),
+    /// `UPDATE ...`
+    Update(UpdateStmt),
+    /// `DELETE FROM ...`
+    Delete(DeleteStmt),
 }
 
 impl Statement {
@@ -31,6 +35,8 @@ impl Statement {
             Self::CreateTable(s) => s.span,
             Self::Insert(s) => s.span,
             Self::Select(s) => s.span,
+            Self::Update(s) => s.span,
+            Self::Delete(s) => s.span,
         }
     }
 }
@@ -116,6 +122,39 @@ pub struct InsertStmt {
     pub columns: Option<Vec<Ident>>,
     /// One or more value rows.
     pub rows: Vec<Vec<Expr>>,
+    /// Statement span.
+    pub span: Span,
+}
+
+/// `UPDATE table SET ...`
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateStmt {
+    /// Target table.
+    pub table: Ident,
+    /// Column assignments.
+    pub assignments: Vec<Assignment>,
+    /// Optional `WHERE` predicate.
+    pub where_clause: Option<Expr>,
+    /// Statement span.
+    pub span: Span,
+}
+
+/// One `column = expr` assignment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    /// Column to update.
+    pub column: Ident,
+    /// Replacement expression.
+    pub value: Expr,
+}
+
+/// `DELETE FROM table`
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteStmt {
+    /// Target table.
+    pub table: Ident,
+    /// Optional `WHERE` predicate.
+    pub where_clause: Option<Expr>,
     /// Statement span.
     pub span: Span,
 }

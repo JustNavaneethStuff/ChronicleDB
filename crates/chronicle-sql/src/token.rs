@@ -162,6 +162,12 @@ pub enum Keyword {
     False,
     /// `AS`
     As,
+    /// `UPDATE`
+    Update,
+    /// `SET`
+    Set,
+    /// `DELETE`
+    Delete,
 }
 
 impl Keyword {
@@ -197,6 +203,9 @@ impl Keyword {
             Self::True => "TRUE",
             Self::False => "FALSE",
             Self::As => "AS",
+            Self::Update => "UPDATE",
+            Self::Set => "SET",
+            Self::Delete => "DELETE",
         }
     }
 
@@ -232,6 +241,9 @@ impl Keyword {
             "TRUE" => Some(Self::True),
             "FALSE" => Some(Self::False),
             "AS" => Some(Self::As),
+            "UPDATE" => Some(Self::Update),
+            "SET" => Some(Self::Set),
+            "DELETE" => Some(Self::Delete),
             _ => None,
         }
     }

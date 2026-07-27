@@ -69,7 +69,7 @@ External users depend on `chronicle-db` (and optionally the `chronicle` binary).
 SQL text
   -> chronicle-sql (tokenize / parse / AST)
   -> chronicle-query (expression eval + executor)
-  -> chronicle-catalog (schemas + in-memory rows)
+  -> chronicle-catalog (schemas + heap page lists)
   -> chronicle-db (public façade)
 ```
 
@@ -77,4 +77,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–4 are live: workspace, SQL parsing, in-memory execution, and the page/file storage engine. Phase 5 wires catalog/heap persistence. See [ROADMAP.md](ROADMAP.md).
+Phases 1–5 are live: workspace, SQL parsing, storage pages, and persistent catalog/heap tables. Phase 6 adds the buffer pool. See [ROADMAP.md](ROADMAP.md).

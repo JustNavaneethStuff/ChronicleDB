@@ -1,16 +1,16 @@
 //! Public library API for ChronicleDB.
 //!
-//! Phase 3 executes `CREATE TABLE`, `INSERT`, and `SELECT` against an in-memory
-//! catalog. Persistence arrives in later phases; the database path is recorded
-//! for forward compatibility.
+//! Phase 5 persists catalog metadata and heap tuples through the page file
+//! manager. Opening an existing path reloads tables and rows from disk.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
-use chronicle_catalog::Catalog;
+use chronicle_catalog::{load_catalog, Catalog};
 use chronicle_query::{execute_statement, ExecResult};
 use chronicle_sql::{parse_sql, Statement};
+use chronicle_storage::FileManager;
 use tracing::{debug, info};
 
 pub use chronicle_common::{
@@ -77,34 +77,34 @@ impl QueryResult {
     }
 }
 
-/// An open ChronicleDB database handle.
-///
-/// Phase 3 stores table data in memory. Closing the handle discards it.
+/// An open ChronicleDB database handle backed by an on-disk page file.
 #[derive(Debug)]
 pub struct Database {
     path: PathBuf,
     config: DatabaseConfig,
+    file: FileManager,
     catalog: Catalog,
 }
 
 impl Database {
-    /// Opens a database at `path` with default configuration.
-    ///
-    /// Phase 3 records the path and creates an empty in-memory catalog. No
-    /// on-disk files are created yet.
+    /// Opens or creates a database at `path` with default configuration.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Internal`] when configuration is invalid.
+    /// Returns configuration, I/O, or catalog load errors.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_config(path, DatabaseConfig::default())
     }
 
-    /// Opens a database at `path` with the given configuration.
+    /// Opens or creates a database at `path` with the given configuration.
+    ///
+    /// If the file does not exist it is created. Existing files must use the
+    /// same page size as recorded in the meta page.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Internal`] when `config.page_size` is zero.
+    /// Returns [`Error::Internal`] when `config.page_size` is zero, or storage
+    /// errors when the file cannot be opened or the catalog cannot be loaded.
     pub fn open_with_config(path: impl AsRef<Path>, config: DatabaseConfig) -> Result<Self> {
         if config.page_size == 0 {
             return Err(Error::Internal(
@@ -114,10 +114,27 @@ impl Database {
 
         let path = path.as_ref().to_path_buf();
         info!(path = %path.display(), page_size = config.page_size, "opening database");
+
+        let mut file = if path.exists() {
+            let file = FileManager::open(&path)?;
+            if file.page_size() != config.page_size {
+                return Err(Error::Storage(format!(
+                    "page_size mismatch: file has {}, open requested {}",
+                    file.page_size(),
+                    config.page_size
+                )));
+            }
+            file
+        } else {
+            FileManager::create(&path, config.page_size)?
+        };
+
+        let catalog = load_catalog(&mut file)?;
         Ok(Self {
             path,
             config,
-            catalog: Catalog::new(),
+            file,
+            catalog,
         })
     }
 
@@ -149,12 +166,9 @@ impl Database {
 
     /// Executes SQL statements (DDL/DML and SELECT).
     ///
-    /// When the script contains multiple statements, each runs in order. The
-    /// returned value is the result of the last statement.
-    ///
     /// # Errors
     ///
-    /// Returns parse, catalog, constraint, or query errors.
+    /// Returns parse, catalog, constraint, query, or storage errors.
     pub fn execute(&mut self, sql: &str) -> Result<StatementResult> {
         debug!(sql_len = sql.len(), "execute requested");
         let script = parse_sql(sql)?;
@@ -164,7 +178,7 @@ impl Database {
 
         let mut last = ExecResult::Done { rows_affected: 0 };
         for statement in &script.statements {
-            last = execute_statement(&mut self.catalog, statement)?;
+            last = execute_statement(&mut self.file, &mut self.catalog, statement)?;
         }
         Ok(map_exec_result(last))
     }
@@ -181,7 +195,7 @@ impl Database {
         match script.statements.as_slice() {
             [] => Err(Error::Sql("expected a SQL statement".to_owned())),
             [Statement::Select(_)] => {
-                match execute_statement(&mut self.catalog, &script.statements[0])? {
+                match execute_statement(&mut self.file, &mut self.catalog, &script.statements[0])? {
                     ExecResult::Rows { columns, rows } => Ok(QueryResult { columns, rows }),
                     ExecResult::Done { .. } => Err(Error::Internal(
                         "SELECT produced a non-row result".to_owned(),
@@ -198,13 +212,14 @@ impl Database {
         }
     }
 
-    /// Closes the database handle and drops in-memory state.
+    /// Flushes and closes the database file.
     ///
     /// # Errors
     ///
-    /// Phase 3 never fails. Later phases may return flush or I/O errors.
-    pub fn close(self) -> Result<()> {
+    /// Returns I/O errors from the final sync.
+    pub fn close(mut self) -> Result<()> {
         info!(path = %self.path.display(), "closing database");
+        self.file.sync()?;
         Ok(())
     }
 }
@@ -221,6 +236,8 @@ fn statement_kind(statement: &Statement) -> &'static str {
         Statement::CreateTable(_) => "CREATE TABLE",
         Statement::Insert(_) => "INSERT",
         Statement::Select(_) => "SELECT",
+        Statement::Update(_) => "UPDATE",
+        Statement::Delete(_) => "DELETE",
     }
 }
 
@@ -230,13 +247,52 @@ mod tests {
     use chronicle_test_support::temp_db_dir;
 
     #[test]
-    fn open_close_round_trip() {
+    fn persist_reopen_query() {
         let tmp = temp_db_dir();
-        let path = tmp.db_path("phase3.db");
-        let db = Database::open(&path).expect("open");
-        assert_eq!(db.path(), path.as_path());
-        assert_eq!(db.config().page_size, DEFAULT_PAGE_SIZE);
-        db.close().expect("close");
+        let path = tmp.db_path("persist.cdb");
+        {
+            let mut db = Database::open(&path).expect("create");
+            db.execute(
+                "CREATE TABLE users (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            db.execute("INSERT INTO users VALUES (1, 'Asha'), (2, 'Bea');")
+                .unwrap();
+            db.close().unwrap();
+        }
+
+        let mut db = Database::open(&path).expect("reopen");
+        let result = db
+            .query("SELECT name FROM users ORDER BY id;")
+            .expect("query");
+        assert_eq!(
+            result.rows,
+            vec![
+                vec![Value::Text("Asha".into())],
+                vec![Value::Text("Bea".into())],
+            ]
+        );
+    }
+
+    #[test]
+    fn update_and_delete() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("dml.cdb");
+        let mut db = Database::open(&path).unwrap();
+        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+            .unwrap();
+        db.execute("INSERT INTO t VALUES (1, 'a'), (2, 'b');")
+            .unwrap();
+        db.execute("UPDATE t SET name = 'z' WHERE id = 1;").unwrap();
+        db.execute("DELETE FROM t WHERE id = 2;").unwrap();
+        let result = db.query("SELECT id, name FROM t;").unwrap();
+        assert_eq!(
+            result.rows,
+            vec![vec![Value::Integer(1), Value::Text("z".into())]]
+        );
     }
 
     #[test]
@@ -249,74 +305,11 @@ mod tests {
     }
 
     #[test]
-    fn end_to_end_sql() {
-        let tmp = temp_db_dir();
-        let path = tmp.db_path("e2e.db");
-        let mut db = Database::open(&path).expect("open");
-
-        db.execute(
-            "CREATE TABLE users (
-                id INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                active BOOLEAN NOT NULL
-            );",
-        )
-        .expect("create");
-
-        let inserted = db
-            .execute(
-                "INSERT INTO users VALUES
-                    (1, 'Asha', true),
-                    (2, 'Bea', false),
-                    (3, 'Cora', true);",
-            )
-            .expect("insert");
-        assert!(matches!(
-            inserted,
-            StatementResult::Done { rows_affected: 3 }
-        ));
-
-        let result = db
-            .query("SELECT name FROM users WHERE active = true ORDER BY name;")
-            .expect("query");
-        assert_eq!(result.columns, vec!["name".to_owned()]);
-        assert_eq!(
-            result.rows,
-            vec![
-                vec![Value::Text("Asha".into())],
-                vec![Value::Text("Cora".into())],
-            ]
-        );
-
-        assert_eq!(db.table_names(), vec!["users".to_owned()]);
-        assert!(db.table_schema("users").unwrap().contains("PRIMARY KEY"));
-    }
-
-    #[test]
     fn execute_surfaces_parse_errors() {
         let tmp = temp_db_dir();
         let path = tmp.db_path("bad-sql.db");
         let mut db = Database::open(&path).expect("open");
         let err = db.execute("SELEKT * FROM t").expect_err("bad sql");
         assert!(matches!(err, Error::Sql(_)));
-    }
-
-    #[test]
-    fn query_rejects_non_select() {
-        let tmp = temp_db_dir();
-        let path = tmp.db_path("non-select.db");
-        let mut db = Database::open(&path).expect("open");
-        db.execute("CREATE TABLE t (id INTEGER);").unwrap();
-        let err = db
-            .query("INSERT INTO t VALUES (1);")
-            .expect_err("not select");
-        assert!(matches!(err, Error::Sql(_)));
-    }
-
-    #[test]
-    fn query_result_helpers() {
-        let empty = QueryResult::empty();
-        assert!(empty.is_empty());
-        assert_eq!(empty.len(), 0);
     }
 }

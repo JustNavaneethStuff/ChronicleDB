@@ -1,4 +1,4 @@
-//! In-memory database catalog.
+//! Database catalog of table schemas.
 
 use std::collections::HashMap;
 
@@ -8,9 +8,7 @@ use crate::column::Column;
 use crate::name::{lookup_key, names_eq};
 use crate::table::Table;
 
-/// In-memory catalog of tables.
-///
-/// Phase 3 keeps everything in process memory. Persistence arrives in Phase 5.
+/// Catalog of tables (schema metadata + heap page lists).
 #[derive(Debug, Default)]
 pub struct Catalog {
     next_table_id: u64,
@@ -54,6 +52,49 @@ impl Catalog {
         Some(&mut self.tables[idx])
     }
 
+    /// Returns all tables in creation order.
+    #[must_use]
+    pub fn tables_slice(&self) -> &[Table] {
+        &self.tables
+    }
+
+    /// Next table id counter (for persistence).
+    #[must_use]
+    pub fn next_table_id_value(&self) -> u64 {
+        self.next_table_id
+    }
+
+    /// Next column id counter (for persistence).
+    #[must_use]
+    pub fn next_column_id_value(&self) -> u64 {
+        self.next_column_id
+    }
+
+    /// Restores id counters after loading from disk.
+    pub fn set_id_counters(&mut self, next_table_id: u64, next_column_id: u64) {
+        self.next_table_id = next_table_id;
+        self.next_column_id = next_column_id;
+    }
+
+    /// Restores a previously persisted table into the catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Catalog`] on duplicate names.
+    pub fn restore_table(&mut self, mut table: Table) -> Result<()> {
+        if self.has_table(&table.name) {
+            return Err(Error::Catalog(format!(
+                "duplicate table `{}` while loading catalog",
+                table.name
+            )));
+        }
+        table.primary_key = table.columns.iter().position(|c| c.primary_key);
+        let index = self.tables.len();
+        self.by_name.insert(lookup_key(&table.name), index);
+        self.tables.push(table);
+        Ok(())
+    }
+
     /// Creates a new table.
     ///
     /// # Errors
@@ -81,7 +122,7 @@ impl Catalog {
         let pk_count = columns.iter().filter(|c| c.primary_key).count();
         if pk_count > 1 {
             return Err(Error::Catalog(format!(
-                "table `{name}` may declare at most one PRIMARY KEY column in Phase 3"
+                "table `{name}` may declare at most one PRIMARY KEY column"
             )));
         }
 

@@ -20,6 +20,7 @@ const OFF_VERSION: usize = 4;
 const OFF_PAGE_SIZE: usize = 8;
 const OFF_PAGE_COUNT: usize = 12;
 const OFF_FREE_HEAD: usize = 16;
+const OFF_CATALOG_ROOT: usize = 20;
 const OFF_CHECKSUM: usize = 28;
 
 /// Manages a ChronicleDB data file on disk.
@@ -30,6 +31,7 @@ pub struct FileManager {
     page_size: usize,
     page_count: u32,
     free_head: u32,
+    catalog_root: u32,
 }
 
 impl FileManager {
@@ -66,6 +68,7 @@ impl FileManager {
             page_size,
             page_count: 1,
             free_head: 0,
+            catalog_root: 0,
         };
         mgr.write_meta()?;
         mgr.sync()?;
@@ -119,6 +122,7 @@ impl FileManager {
         validate_page_size(page_size)?;
         let page_count = read_u32(&header, OFF_PAGE_COUNT)?;
         let free_head = read_u32(&header, OFF_FREE_HEAD)?;
+        let catalog_root = read_u32(&header, OFF_CATALOG_ROOT)?;
         let stored = read_u32(&header, OFF_CHECKSUM)?;
         let mut check = header.clone();
         write_u32(&mut check, OFF_CHECKSUM, 0)?;
@@ -145,6 +149,11 @@ impl FileManager {
                 "free list head {free_head} is out of range for page_count {page_count}"
             )));
         }
+        if catalog_root >= page_count && catalog_root != 0 {
+            return Err(Error::Storage(format!(
+                "catalog root {catalog_root} is out of range for page_count {page_count}"
+            )));
+        }
 
         Ok(Self {
             path,
@@ -152,6 +161,7 @@ impl FileManager {
             page_size,
             page_count,
             free_head,
+            catalog_root,
         })
     }
 
@@ -180,6 +190,33 @@ impl FileManager {
     #[must_use]
     pub fn page_count(&self) -> u32 {
         self.page_count
+    }
+
+    /// Returns the catalog root page id, or `None` when unset.
+    #[must_use]
+    pub fn catalog_root(&self) -> Option<PageId> {
+        if self.catalog_root == 0 {
+            None
+        } else {
+            Some(PageId(self.catalog_root))
+        }
+    }
+
+    /// Sets the catalog root page id and writes the meta page.
+    ///
+    /// # Errors
+    ///
+    /// Returns storage errors when the page id is invalid or meta write fails.
+    pub fn set_catalog_root(&mut self, page_id: Option<PageId>) -> Result<()> {
+        let raw = page_id.map_or(0, page_id_raw);
+        if raw >= self.page_count && raw != 0 {
+            return Err(Error::Storage(format!(
+                "catalog root {raw} is out of range for page_count {}",
+                self.page_count
+            )));
+        }
+        self.catalog_root = raw;
+        self.write_meta()
     }
 
     /// Allocates a heap page and returns its id.
@@ -299,6 +336,7 @@ impl FileManager {
         )?;
         write_u32(&mut meta, OFF_PAGE_COUNT, self.page_count)?;
         write_u32(&mut meta, OFF_FREE_HEAD, self.free_head)?;
+        write_u32(&mut meta, OFF_CATALOG_ROOT, self.catalog_root)?;
         write_u32(&mut meta, OFF_CHECKSUM, 0)?;
         let sum = crc32(&meta[..OFF_CHECKSUM]);
         write_u32(&mut meta, OFF_CHECKSUM, sum)?;

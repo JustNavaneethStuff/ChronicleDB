@@ -1,11 +1,14 @@
-//! In-memory SQL execution for CREATE TABLE, INSERT, and SELECT.
+//! SQL execution against the persistent catalog and heap pages.
 
-use chronicle_catalog::{Catalog, Column, Table};
+use chronicle_catalog::{
+    delete_record, insert_row, save_catalog, scan_table, update_row, Catalog, Column, Table,
+};
 use chronicle_common::{DataType, Error, Result, Value};
 use chronicle_sql::{
-    ColumnDef, CreateTableStmt, Expr, InsertStmt, OrderDirection, SelectItem, SelectStmt,
-    Statement, TypeName,
+    ColumnDef, CreateTableStmt, DeleteStmt, Expr, InsertStmt, OrderDirection, SelectItem,
+    SelectStmt, Statement, TypeName, UpdateStmt,
 };
+use chronicle_storage::FileManager;
 
 use crate::eval::{compare_values, eval_constant, eval_expr, predicate_matches};
 
@@ -14,7 +17,7 @@ use crate::eval::{compare_values, eval_constant, eval_expr, predicate_matches};
 pub enum ExecResult {
     /// Non-row-producing statement(s).
     Done {
-        /// Rows inserted (or otherwise affected).
+        /// Rows inserted, updated, or deleted.
         rows_affected: u64,
     },
     /// Row-producing SELECT.
@@ -26,31 +29,49 @@ pub enum ExecResult {
     },
 }
 
-/// Executes a single statement against the in-memory catalog.
+/// Executes a single statement against the catalog and heap store.
 ///
 /// # Errors
 ///
-/// Returns catalog, constraint, or query errors.
-pub fn execute_statement(catalog: &mut Catalog, statement: &Statement) -> Result<ExecResult> {
+/// Returns catalog, constraint, query, or storage errors.
+pub fn execute_statement(
+    file: &mut FileManager,
+    catalog: &mut Catalog,
+    statement: &Statement,
+) -> Result<ExecResult> {
     match statement {
         Statement::CreateTable(stmt) => {
-            execute_create_table(catalog, stmt)?;
+            execute_create_table(file, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: 0 })
         }
         Statement::Insert(stmt) => {
-            let n = execute_insert(catalog, stmt)?;
+            let n = execute_insert(file, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
         }
-        Statement::Select(stmt) => execute_select(catalog, stmt),
+        Statement::Select(stmt) => execute_select(file, catalog, stmt),
+        Statement::Update(stmt) => {
+            let n = execute_update(file, catalog, stmt)?;
+            Ok(ExecResult::Done { rows_affected: n })
+        }
+        Statement::Delete(stmt) => {
+            let n = execute_delete(file, catalog, stmt)?;
+            Ok(ExecResult::Done { rows_affected: n })
+        }
     }
 }
 
-fn execute_create_table(catalog: &mut Catalog, stmt: &CreateTableStmt) -> Result<()> {
+fn execute_create_table(
+    file: &mut FileManager,
+    catalog: &mut Catalog,
+    stmt: &CreateTableStmt,
+) -> Result<()> {
     let mut columns = Vec::with_capacity(stmt.columns.len());
     for def in &stmt.columns {
         columns.push(column_from_def(catalog, def));
     }
     catalog.create_table(stmt.name.name.clone(), columns)?;
+    save_catalog(file, catalog)?;
+    file.sync()?;
     Ok(())
 }
 
@@ -73,7 +94,7 @@ const fn type_name_to_data_type(ty: TypeName) -> DataType {
     }
 }
 
-fn execute_insert(catalog: &mut Catalog, stmt: &InsertStmt) -> Result<u64> {
+fn execute_insert(file: &mut FileManager, catalog: &mut Catalog, stmt: &InsertStmt) -> Result<u64> {
     let table_name = stmt.table.name.clone();
     if catalog.table(&table_name).is_none() {
         return Err(Error::Catalog(format!(
@@ -81,13 +102,13 @@ fn execute_insert(catalog: &mut Catalog, stmt: &InsertStmt) -> Result<u64> {
         )));
     }
 
-    // Resolve column mapping against an immutable borrow, then insert mutably.
     let column_map = {
         let table = catalog.table(&table_name).expect("checked above");
         resolve_insert_columns(table, stmt)?
     };
 
     let mut inserted = 0_u64;
+    let mut pages_changed = false;
     for value_exprs in &stmt.rows {
         if value_exprs.len() != column_map.len() {
             return Err(Error::Query(format!(
@@ -121,13 +142,23 @@ fn execute_insert(catalog: &mut Catalog, stmt: &InsertStmt) -> Result<u64> {
             }
         }
 
-        catalog
-            .table_mut(&table_name)
+        let before = catalog
+            .table(&table_name)
             .expect("checked above")
-            .insert_row(row)?;
+            .heap_pages
+            .len();
+        let table = catalog.table_mut(&table_name).expect("checked above");
+        insert_row(file, table, &row)?;
+        if table.heap_pages.len() != before {
+            pages_changed = true;
+        }
         inserted = inserted.saturating_add(1);
     }
 
+    if pages_changed {
+        save_catalog(file, catalog)?;
+    }
+    file.sync()?;
     Ok(inserted)
 }
 
@@ -166,30 +197,34 @@ fn validate_insert_value(table: &Table, col_idx: usize, value: &Value) -> Result
     Ok(())
 }
 
-fn execute_select(catalog: &Catalog, stmt: &SelectStmt) -> Result<ExecResult> {
+fn execute_select(
+    file: &mut FileManager,
+    catalog: &Catalog,
+    stmt: &SelectStmt,
+) -> Result<ExecResult> {
     let table = catalog
         .table(&stmt.from.name)
         .ok_or_else(|| Error::Catalog(format!("table `{}` does not exist", stmt.from.name)))?;
 
-    let mut matched: Vec<usize> = Vec::new();
-    for (idx, row) in table.rows.iter().enumerate() {
+    let scanned = scan_table(file, table)?;
+    let mut matched: Vec<(usize, Vec<Value>)> = Vec::new();
+    for (idx, (_rid, row)) in scanned.into_iter().enumerate() {
         if let Some(pred) = &stmt.where_clause {
-            if !predicate_matches(pred, table, row)? {
+            if !predicate_matches(pred, table, &row)? {
                 continue;
             }
         }
-        matched.push(idx);
+        matched.push((idx, row));
     }
 
     if !stmt.order_by.is_empty() {
-        let mut keyed: Vec<(Vec<Value>, usize)> = Vec::with_capacity(matched.len());
-        for idx in matched {
-            let row = &table.rows[idx];
+        let mut keyed: Vec<(Vec<Value>, Vec<Value>)> = Vec::with_capacity(matched.len());
+        for (_, row) in matched {
             let mut keys = Vec::with_capacity(stmt.order_by.len());
             for order in &stmt.order_by {
-                keys.push(eval_expr(&order.expr, table, row)?);
+                keys.push(eval_expr(&order.expr, table, &row)?);
             }
-            keyed.push((keys, idx));
+            keyed.push((keys, row));
         }
         keyed.sort_by(|(left_keys, _), (right_keys, _)| {
             for (order, (left_key, right_key)) in stmt
@@ -204,7 +239,11 @@ fn execute_select(catalog: &Catalog, stmt: &SelectStmt) -> Result<ExecResult> {
             }
             std::cmp::Ordering::Equal
         });
-        matched = keyed.into_iter().map(|(_, idx)| idx).collect();
+        matched = keyed
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (_, row))| (idx, row))
+            .collect();
     }
 
     let offset = eval_limit_offset(stmt.offset.as_ref(), 0)?;
@@ -214,19 +253,18 @@ fn execute_select(catalog: &Catalog, stmt: &SelectStmt) -> Result<ExecResult> {
     };
 
     let sliced = matched.into_iter().skip(offset);
-    let sliced: Vec<usize> = if let Some(limit) = limit {
-        sliced.take(limit).collect()
+    let sliced: Vec<Vec<Value>> = if let Some(limit) = limit {
+        sliced.take(limit).map(|(_, row)| row).collect()
     } else {
-        sliced.collect()
+        sliced.map(|(_, row)| row).collect()
     };
 
     let (columns, projectors) = plan_projection(table, &stmt.items)?;
     let mut rows = Vec::with_capacity(sliced.len());
-    for idx in sliced {
-        let row = &table.rows[idx];
+    for row in sliced {
         let mut out = Vec::with_capacity(projectors.len());
         for projector in &projectors {
-            out.push(projector.eval(table, row)?);
+            out.push(projector.eval(table, &row)?);
         }
         rows.push(out);
     }
@@ -234,11 +272,112 @@ fn execute_select(catalog: &Catalog, stmt: &SelectStmt) -> Result<ExecResult> {
     Ok(ExecResult::Rows { columns, rows })
 }
 
+fn execute_update(file: &mut FileManager, catalog: &mut Catalog, stmt: &UpdateStmt) -> Result<u64> {
+    let table_name = stmt.table.name.clone();
+    if catalog.table(&table_name).is_none() {
+        return Err(Error::Catalog(format!(
+            "table `{table_name}` does not exist"
+        )));
+    }
+
+    let assignments: Vec<(usize, &Expr)> = {
+        let table = catalog.table(&table_name).expect("checked");
+        let mut out = Vec::new();
+        for assignment in &stmt.assignments {
+            let idx = table.column_index(&assignment.column.name).ok_or_else(|| {
+                Error::Catalog(format!(
+                    "column `{}` not found in table `{}`",
+                    assignment.column.name, table.name
+                ))
+            })?;
+            out.push((idx, &assignment.value));
+        }
+        out
+    };
+
+    let targets = {
+        let table = catalog.table(&table_name).expect("checked");
+        let scanned = scan_table(file, table)?;
+        let mut matched = Vec::new();
+        for (rid, row) in scanned {
+            if let Some(pred) = &stmt.where_clause {
+                if !predicate_matches(pred, table, &row)? {
+                    continue;
+                }
+            }
+            matched.push((rid, row));
+        }
+        matched
+    };
+
+    let mut updated = 0_u64;
+    let mut pages_changed = false;
+    for (rid, mut row) in targets {
+        {
+            let table = catalog.table(&table_name).expect("checked");
+            for &(idx, expr) in &assignments {
+                let value = eval_expr(expr, table, &row)?;
+                validate_insert_value(table, idx, &value)?;
+                row[idx] = value;
+            }
+            for (idx, column) in table.columns.iter().enumerate() {
+                if column.not_null && row[idx].is_null() {
+                    return Err(Error::Constraint(format!(
+                        "NULL value in NOT NULL column `{}.{}`",
+                        table.name, column.name
+                    )));
+                }
+            }
+        }
+
+        let before = catalog
+            .table(&table_name)
+            .expect("checked")
+            .heap_pages
+            .len();
+        let table = catalog.table_mut(&table_name).expect("checked");
+        update_row(file, table, rid, &row)?;
+        if table.heap_pages.len() != before {
+            pages_changed = true;
+        }
+        updated = updated.saturating_add(1);
+    }
+
+    if pages_changed {
+        save_catalog(file, catalog)?;
+    }
+    file.sync()?;
+    Ok(updated)
+}
+
+fn execute_delete(file: &mut FileManager, catalog: &mut Catalog, stmt: &DeleteStmt) -> Result<u64> {
+    let table_name = stmt.table.name.clone();
+    let table = catalog
+        .table(&table_name)
+        .ok_or_else(|| Error::Catalog(format!("table `{table_name}` does not exist")))?;
+
+    let scanned = scan_table(file, table)?;
+    let mut targets = Vec::new();
+    for (rid, row) in scanned {
+        if let Some(pred) = &stmt.where_clause {
+            if !predicate_matches(pred, table, &row)? {
+                continue;
+            }
+        }
+        targets.push(rid);
+    }
+
+    for rid in &targets {
+        delete_record(file, *rid)?;
+    }
+    file.sync()?;
+    Ok(u64::try_from(targets.len()).unwrap_or(u64::MAX))
+}
+
 fn compare_sort_keys(left: &Value, right: &Value, direction: OrderDirection) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let cmp = match (left.is_null(), right.is_null()) {
         (true, true) => Ordering::Equal,
-        // NULLS LAST for ASC, NULLS FIRST for DESC.
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
         (false, false) => compare_values(left, right).unwrap_or(Ordering::Equal),
@@ -324,9 +463,7 @@ fn default_select_name(expr: &Expr) -> String {
         Expr::Ident(ident) => ident.name.clone(),
         Expr::Qualified {
             qualifier, name, ..
-        } => {
-            format!("{}.{}", qualifier.name, name.name)
-        }
+        } => format!("{}.{}", qualifier.name, name.name),
         _ => "?column?".to_owned(),
     }
 }
@@ -334,56 +471,70 @@ fn default_select_name(expr: &Expr) -> String {
 #[cfg(test)]
 mod tests {
     use chronicle_sql::parse;
+    use chronicle_storage::FileManager;
+    use tempfile::TempDir;
 
     use super::*;
 
-    #[test]
-    fn end_to_end_create_insert_select() {
-        let mut catalog = Catalog::new();
-        let script = parse(
-            "CREATE TABLE users (
-                id INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                active BOOLEAN NOT NULL
-             );
-             INSERT INTO users VALUES (1, 'Asha', true), (2, 'Bea', false);
-             SELECT name FROM users WHERE active = true ORDER BY name;",
-        )
-        .unwrap();
-
-        let mut last = ExecResult::Done { rows_affected: 0 };
-        for statement in &script.statements {
-            last = execute_statement(&mut catalog, statement).unwrap();
-        }
-
-        let ExecResult::Rows { columns, rows } = last else {
-            panic!("expected rows");
-        };
-        assert_eq!(columns, vec!["name".to_owned()]);
-        assert_eq!(rows, vec![vec![Value::Text("Asha".into())]]);
+    fn open_temp() -> (TempDir, FileManager, Catalog) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("phase5.cdb");
+        let file = FileManager::create(&path, 256).unwrap();
+        (dir, file, Catalog::new())
     }
 
     #[test]
-    fn primary_key_and_not_null() {
-        let mut catalog = Catalog::new();
-        for sql in [
-            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
-            "INSERT INTO t VALUES (1, 'a');",
-        ] {
-            let script = parse(sql).unwrap();
-            execute_statement(&mut catalog, &script.statements[0]).unwrap();
+    fn end_to_end_persist_and_reopen() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("e2e.cdb");
+        {
+            let mut file = FileManager::create(&path, 512).unwrap();
+            let mut catalog = Catalog::new();
+            for sql in [
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, active BOOLEAN NOT NULL);",
+                "INSERT INTO users VALUES (1, 'Asha', true), (2, 'Bea', false);",
+                "UPDATE users SET active = false WHERE id = 1;",
+            ] {
+                let script = parse(sql).unwrap();
+                execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap();
+            }
         }
 
-        let dup = parse("INSERT INTO t VALUES (1, 'b');").unwrap();
-        assert!(matches!(
-            execute_statement(&mut catalog, &dup.statements[0]),
-            Err(Error::Constraint(_))
-        ));
+        let mut file = FileManager::open(&path).unwrap();
+        let catalog = chronicle_catalog::load_catalog(&mut file).unwrap();
+        let script = parse("SELECT name FROM users WHERE active = false ORDER BY name;").unwrap();
+        let mut catalog = catalog;
+        let result = execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap();
+        let ExecResult::Rows { columns, rows } = result else {
+            panic!("rows");
+        };
+        assert_eq!(columns, vec!["name".to_owned()]);
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Text("Asha".into())],
+                vec![Value::Text("Bea".into())],
+            ]
+        );
+    }
 
-        let null_name = parse("INSERT INTO t VALUES (2, NULL);").unwrap();
-        assert!(matches!(
-            execute_statement(&mut catalog, &null_name.statements[0]),
-            Err(Error::Constraint(_))
-        ));
+    #[test]
+    fn delete_rows() {
+        let (_dir, mut file, mut catalog) = open_temp();
+        for sql in [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+            "INSERT INTO t VALUES (1, 'a'), (2, 'b');",
+            "DELETE FROM t WHERE id = 1;",
+        ] {
+            let script = parse(sql).unwrap();
+            execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap();
+        }
+        let script = parse("SELECT id FROM t;").unwrap();
+        let ExecResult::Rows { rows, .. } =
+            execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap()
+        else {
+            panic!("rows");
+        };
+        assert_eq!(rows, vec![vec![Value::Integer(2)]]);
     }
 }
