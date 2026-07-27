@@ -1,0 +1,16 @@
+[package]
+name = "chronicle-test-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Fixtures and reusable test helpers for ChronicleDB"
+readme = "README.md"
+
+[dependencies]
+chronicle-common = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

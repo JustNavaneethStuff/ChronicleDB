@@ -1,0 +1,26 @@
+[package]
+name = "chronicle-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Public library API for the ChronicleDB embedded database engine"
+readme = "README.md"
+
+[dependencies]
+chronicle-common = { workspace = true }
+chronicle-sql = { workspace = true }
+chronicle-storage = { workspace = true }
+chronicle-catalog = { workspace = true }
+chronicle-index = { workspace = true }
+chronicle-query = { workspace = true }
+chronicle-transaction = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+chronicle-test-support = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

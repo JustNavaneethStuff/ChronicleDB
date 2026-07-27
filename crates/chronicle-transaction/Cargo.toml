@@ -1,0 +1,15 @@
+[package]
+name = "chronicle-transaction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Transactions, locking, write-ahead logging, and recovery for ChronicleDB"
+readme = "README.md"
+
+[dependencies]
+chronicle-common = { workspace = true }
+
+[lints]
+workspace = true

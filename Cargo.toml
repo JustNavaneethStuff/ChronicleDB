@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chronicle-common",
+    "crates/chronicle-sql",
+    "crates/chronicle-storage",
+    "crates/chronicle-catalog",
+    "crates/chronicle-index",
+    "crates/chronicle-query",
+    "crates/chronicle-transaction",
+    "crates/chronicle-db",
+    "crates/chronicle-cli",
+    "crates/chronicle-test-support",
+]
+default-members = [
+    "crates/chronicle-db",
+    "crates/chronicle-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.74"
+authors = ["ChronicleDB Contributors"]
+repository = "https://github.com/example/ChronicleDB"
+
+[workspace.dependencies]
+chronicle-common = { path = "crates/chronicle-common" }
+chronicle-sql = { path = "crates/chronicle-sql" }
+chronicle-storage = { path = "crates/chronicle-storage" }
+chronicle-catalog = { path = "crates/chronicle-catalog" }
+chronicle-index = { path = "crates/chronicle-index" }
+chronicle-query = { path = "crates/chronicle-query" }
+chronicle-transaction = { path = "crates/chronicle-transaction" }
+chronicle-db = { path = "crates/chronicle-db" }
+chronicle-test-support = { path = "crates/chronicle-test-support" }
+
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+doc_markdown = "allow"
+

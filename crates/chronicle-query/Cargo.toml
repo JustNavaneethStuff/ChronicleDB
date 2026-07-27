@@ -1,0 +1,15 @@
+[package]
+name = "chronicle-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Logical plans, physical plans, optimizer, and execution for ChronicleDB"
+readme = "README.md"
+
+[dependencies]
+chronicle-common = { workspace = true }
+
+[lints]
+workspace = true

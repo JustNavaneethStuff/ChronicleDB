@@ -1,0 +1,15 @@
+[package]
+name = "chronicle-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Shared types, identifiers, values, and errors for ChronicleDB"
+readme = "README.md"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

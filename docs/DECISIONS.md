@@ -1,0 +1,29 @@
+# Architecture Decision Records
+
+## ADR-0001: Layered Cargo workspace
+
+- **Status:** Accepted (Phase 1)
+- **Context:** The engine spans SQL, storage, indexes, planning, and transactions.
+- **Decision:** Split into focused crates with an acyclic dependency graph. Public users consume `chronicle-db`.
+- **Consequences:** Slightly more boilerplate early; clearer boundaries and reviewable phases later.
+
+## ADR-0002: No unsafe Rust initially
+
+- **Status:** Accepted (Phase 1)
+- **Context:** Portfolio and educational goals prioritize memory safety and reviewability.
+- **Decision:** Forbid `unsafe` via crate attributes and workspace lints. Revisit only with documented justification.
+- **Consequences:** Some performance techniques are deferred; correctness comes first.
+
+## ADR-0003: Default page size 4096
+
+- **Status:** Accepted (Phase 1)
+- **Context:** Common OS page size and a practical unit for buffer-pool teaching.
+- **Decision:** `DEFAULT_PAGE_SIZE = 4096`, configurable at open time for experiments.
+- **Consequences:** On-disk format must record page size; mismatched opens will be rejected once persistence lands.
+
+## ADR-0004: NULL inequality and bit-exact floats
+
+- **Status:** Accepted (Phase 1)
+- **Context:** Need deterministic `Value` equality before expression evaluation exists.
+- **Decision:** `NULL` never equals any value (including `NULL`). Floats compare via `to_bits()`.
+- **Consequences:** Matches three-valued SQL intuition for NULL equality; float `-0.0` ≠ `0.0` until SQL numeric rules are introduced deliberately.

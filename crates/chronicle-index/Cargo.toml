@@ -1,0 +1,15 @@
+[package]
+name = "chronicle-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Disk-backed B+ tree indexes for ChronicleDB"
+readme = "README.md"
+
+[dependencies]
+chronicle-common = { workspace = true }
+
+[lints]
+workspace = true

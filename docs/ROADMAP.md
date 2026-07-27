@@ -1,0 +1,68 @@
+# Roadmap
+
+Development proceeds in independently reviewable phases. The workspace must remain compilable and testable after every phase.
+
+## Phase 1 — Workspace and core types (current)
+
+- [x] Cargo workspace and crate boundaries
+- [x] Shared identifiers and `Value`
+- [x] Typed top-level errors
+- [x] Public `Database` skeleton
+- [x] CLI with `--help`
+- [x] Formatting, Clippy, CI
+- [x] README and architecture foundation
+
+## Phase 2 — SQL lexer and parser
+
+- Tokenizer with source spans
+- Hand-written recursive-descent / Pratt parser
+- AST for `CREATE TABLE`, `INSERT`, basic `SELECT`
+- Parser error quality and tests
+
+## Phase 3 — In-memory execution prototype
+
+- In-memory catalog and tables
+- Create / insert / select with filter and projection
+- End-to-end SQL before disk complexity
+
+## Phase 4 — Page and file storage
+
+- File format, slotted pages, file manager
+- Persist and reopen pages; corruption tests
+
+## Phase 5 — Persistent catalog and heap tables
+
+- Row encoding, heap scans, update/delete
+- Reopen and query persisted data
+
+## Phase 6 — Buffer pool
+
+- Pin/unpin, dirty tracking, LRU, metrics
+
+## Phase 7 — B+ tree indexes
+
+- Persistent unique indexes, splits, range scans
+
+## Phase 8 — Query planning and optimization
+
+- Logical/physical plans, iterator execution, `EXPLAIN`
+
+## Phase 9 — Transactions and locking
+
+- Begin/commit/rollback, table-level locks
+
+## Phase 10 — WAL and recovery
+
+- Log-before-data, commit flush, crash simulations
+
+## Phase 11 — Advanced queries
+
+- Aggregates, `GROUP BY`, joins
+
+## Phase 12 — Hardening
+
+- Property tests, benchmarks, docs audit, packaging
+
+## Fuzz-readiness
+
+Parser and storage decoding APIs will be structured for later `cargo-fuzz` integration (tracked here; not started).
