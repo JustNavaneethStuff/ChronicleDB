@@ -55,3 +55,10 @@
 - **Context:** Need durable schemas and rows without a full system-catalog heap manager yet.
 - **Decision:** Store catalog metadata as one record on a dedicated heap page referenced from the meta header; each user table tracks an ordered list of heap page ids. Encode rows with an explicit tag/length codec.
 - **Consequences:** Simple reopen path; catalog size is limited to one page for now; page chains grow per table as inserts fill pages.
+
+## ADR-0009: Fixed-capacity LRU buffer pool
+
+- **Status:** Accepted (Phase 6)
+- **Context:** Every heap read/write was hitting the file manager; teaching pin/unpin and replacement needs an explicit frame table.
+- **Decision:** Put a fixed-capacity buffer pool in front of `FileManager` with pin/unpin, dirty bits, LRU eviction of unpinned frames, and hit/miss/eviction/flush metrics. Catalog and heap ops pin pages; `sync` flushes dirty frames then `fsync`s.
+- **Consequences:** Repeated scans hit cached pages; tiny pools can exhaust when every frame is pinned; meta page still bypasses the pool.

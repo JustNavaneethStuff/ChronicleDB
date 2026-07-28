@@ -8,7 +8,7 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 5)
+## Feature status (Phase 6)
 
 | Area | Status |
 | --- | --- |
@@ -16,7 +16,7 @@ Building a small database is one of the best ways to learn systems programming e
 | `CREATE` / `INSERT` / `SELECT` / `UPDATE` / `DELETE` | Done |
 | Slotted pages + file manager | Done |
 | Persistent catalog + heap tables | Done |
-| Buffer pool | Phase 6 |
+| Buffer pool (pin/unpin, LRU, metrics) | Done |
 | Indexes, planner, WAL, recovery | Later phases |
 
 ## Example (target experience)
@@ -32,7 +32,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 5 persists tables and rows in the database file. Reopening the same path restores schema and data.
+Phase 6 caches heap pages in a fixed-capacity buffer pool (pin/unpin, dirty tracking, LRU).
 
 ## Architecture
 
@@ -157,7 +157,6 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 ## Known limitations
 
-- No buffer pool yet (every page op reads/writes through the file manager).
 - No indexes, transactions, WAL, or crash recovery yet.
 - Catalog must fit on a single page.
 - No joins / aggregates / `DROP` yet.
@@ -165,7 +164,7 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 6 — buffer pool**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 7 — B+ tree indexes**.
 
 ## License
 

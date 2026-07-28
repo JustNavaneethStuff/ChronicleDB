@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use chronicle_db::{
-    Database, DatabaseConfig, QueryResult, StatementResult, Value, DEFAULT_PAGE_SIZE,
+    Database, DatabaseConfig, QueryResult, StatementResult, Value, DEFAULT_BUFFER_POOL_CAPACITY,
+    DEFAULT_PAGE_SIZE,
 };
 use clap::Parser;
 use tracing::level_filters::LevelFilter;
@@ -21,17 +22,21 @@ use tracing_subscriber::EnvFilter;
     version,
     about = "ChronicleDB interactive shell and database utilities",
     long_about = "ChronicleDB is an educational embedded relational database \
-                  built from first principles in Rust. Phase 3 executes SQL \
-                  against an in-memory catalog."
+                  built from first principles in Rust. The CLI opens a persistent \
+                  database file with a page buffer pool."
 )]
 struct Args {
-    /// Path to the database file (recorded for later persistence phases).
+    /// Path to the database file.
     #[arg(default_value = "./chronicle.db")]
     path: PathBuf,
 
-    /// Page size in bytes (must match the on-disk format once persistence lands).
+    /// Page size in bytes (must match an existing file's on-disk format).
     #[arg(long, default_value_t = DEFAULT_PAGE_SIZE)]
     page_size: usize,
+
+    /// Number of buffer-pool frames.
+    #[arg(long, default_value_t = DEFAULT_BUFFER_POOL_CAPACITY)]
+    buffer_pool_capacity: usize,
 }
 
 fn init_tracing() {
@@ -50,6 +55,7 @@ fn main() -> ExitCode {
 
     let config = DatabaseConfig {
         page_size: args.page_size,
+        buffer_pool_capacity: args.buffer_pool_capacity,
     };
 
     let mut database = match Database::open_with_config(&args.path, config) {
@@ -144,7 +150,7 @@ fn handle_meta(database: &Database, command: &str, out: &mut impl Write) -> io::
             writeln!(out, "  .quit              Exit the shell")?;
             writeln!(out, "SQL:")?;
             writeln!(out, "  CREATE/INSERT/SELECT/UPDATE/DELETE (end with `;`)")?;
-            writeln!(out, "Note: Phase 5 persists tables to the database file.")?;
+            writeln!(out, "Note: Phase 6 caches heap pages in a buffer pool.")?;
             Ok(true)
         }
         ".tables" => {

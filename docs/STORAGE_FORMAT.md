@@ -121,4 +121,4 @@ Index page encodings arrive with B+ trees (Phase 7). WAL records arrive in Phase
 
 ## Phase status
 
-Phase 4 implemented pages + file manager. Phase 5 persists catalog metadata and heap tuples through that format. SQL still runs without a buffer pool or WAL. See [ROADMAP.md](ROADMAP.md).
+Phase 4 implemented pages + file manager. Phase 5 persists catalog metadata and heap tuples. Phase 6 caches heap pages in a fixed-capacity buffer pool (pin/unpin, dirty bits, LRU). WAL arrives later. See [ROADMAP.md](ROADMAP.md).
