@@ -5,6 +5,7 @@ use std::fmt::Write;
 use chronicle_common::{PageId, TableId};
 
 use crate::column::Column;
+use crate::index_meta::TableIndex;
 use crate::name::names_eq;
 
 /// A row is an ordered list of values matching the table's column list.
@@ -21,6 +22,8 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// Heap pages that hold this table's tuples (creation order).
     pub heap_pages: Vec<PageId>,
+    /// Indexes defined on this table.
+    pub indexes: Vec<TableIndex>,
     /// Index of the primary-key column, if any.
     pub primary_key: Option<usize>,
 }
@@ -35,6 +38,7 @@ impl Table {
             name: name.into(),
             columns,
             heap_pages: Vec::new(),
+            indexes: Vec::new(),
             primary_key,
         }
     }
@@ -69,6 +73,14 @@ impl Table {
                 format!(" {}", flags.join(" "))
             };
             let _ = writeln!(out, "  {} {}{}", column.name, column.data_type, flag_text);
+        }
+        for index in &self.indexes {
+            let col = self
+                .columns
+                .get(index.column_index)
+                .map_or("?", |c| c.name.as_str());
+            let uniq = if index.unique { " UNIQUE" } else { "" };
+            let _ = writeln!(out, "  INDEX {}{} ({})", index.name, uniq, col);
         }
         out
     }

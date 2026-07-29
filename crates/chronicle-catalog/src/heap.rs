@@ -3,6 +3,7 @@
 use chronicle_common::{Error, RecordId, Result, Value};
 use chronicle_storage::{decode_row, encode_row, BufferPool};
 
+use crate::index_maint::{check_unique_key, index_delete, index_insert};
 use crate::table::{Row, Table};
 
 /// Scans all live rows in a table's heap pages.
@@ -53,13 +54,33 @@ pub fn insert_row(pool: &mut BufferPool, table: &mut Table, row: &Row) -> Result
                 table.name, table.columns[pk].name
             )));
         }
-        for (_, existing) in scan_table(pool, table)? {
-            if &existing[pk] == key {
-                return Err(Error::Constraint(format!(
-                    "duplicate primary key value {key} in table `{}`",
-                    table.name
-                )));
+        let has_pk_index = table
+            .indexes
+            .iter()
+            .any(|idx| idx.unique && idx.column_index == pk);
+        if has_pk_index {
+            check_unique_key(pool, table, pk, key, None)?;
+        } else {
+            for (_, existing) in scan_table(pool, table)? {
+                if &existing[pk] == key {
+                    return Err(Error::Constraint(format!(
+                        "duplicate primary key value {key} in table `{}`",
+                        table.name
+                    )));
+                }
             }
+        }
+    }
+
+    for index in &table.indexes {
+        if index.unique && table.primary_key != Some(index.column_index) {
+            check_unique_key(
+                pool,
+                table,
+                index.column_index,
+                &row[index.column_index],
+                None,
+            )?;
         }
     }
 
@@ -70,7 +91,7 @@ pub fn insert_row(pool: &mut BufferPool, table: &mut Table, row: &Row) -> Result
     }
 
     let mut allocated_fresh = false;
-    loop {
+    let rid = loop {
         let page_id = *table
             .heap_pages
             .last()
@@ -81,7 +102,7 @@ pub fn insert_row(pool: &mut BufferPool, table: &mut Table, row: &Row) -> Result
             Ok(slot) => {
                 pool.mark_dirty(frame)?;
                 pool.unpin(frame)?;
-                return Ok(RecordId::new(page_id, slot));
+                break RecordId::new(page_id, slot);
             }
             Err(err) if is_insufficient_space(&err) => {
                 pool.unpin(frame)?;
@@ -100,15 +121,24 @@ pub fn insert_row(pool: &mut BufferPool, table: &mut Table, row: &Row) -> Result
                 return Err(err);
             }
         }
-    }
+    };
+
+    index_insert(pool, table, row, rid)?;
+    Ok(rid)
 }
 
-/// Deletes a row by record id.
+/// Deletes a row by record id and updates indexes using `row`.
 ///
 /// # Errors
 ///
 /// Returns storage errors when the page/slot is invalid.
-pub fn delete_record(pool: &mut BufferPool, rid: RecordId) -> Result<()> {
+pub fn delete_record(
+    pool: &mut BufferPool,
+    table: &mut Table,
+    rid: RecordId,
+    row: &Row,
+) -> Result<()> {
+    index_delete(pool, table, row, rid)?;
     let frame = pool.pin(rid.page_id)?;
     let result = pool.get_page_mut(frame)?.delete(rid.slot_id);
     match result {
@@ -155,6 +185,7 @@ pub fn update_row(
     pool: &mut BufferPool,
     table: &mut Table,
     rid: RecordId,
+    old_row: &Row,
     row: &Row,
 ) -> Result<RecordId> {
     if let Some(pk) = table.primary_key {
@@ -165,23 +196,56 @@ pub fn update_row(
                 table.name, table.columns[pk].name
             )));
         }
-        for (existing_rid, existing) in scan_table(pool, table)? {
-            if existing_rid != rid && &existing[pk] == key {
-                return Err(Error::Constraint(format!(
-                    "duplicate primary key value {key} in table `{}`",
-                    table.name
-                )));
+        let has_pk_index = table
+            .indexes
+            .iter()
+            .any(|idx| idx.unique && idx.column_index == pk);
+        if has_pk_index {
+            check_unique_key(pool, table, pk, key, Some(rid))?;
+        } else {
+            for (existing_rid, existing) in scan_table(pool, table)? {
+                if existing_rid != rid && &existing[pk] == key {
+                    return Err(Error::Constraint(format!(
+                        "duplicate primary key value {key} in table `{}`",
+                        table.name
+                    )));
+                }
             }
         }
     }
 
+    for index in &table.indexes {
+        if index.unique && table.primary_key != Some(index.column_index) {
+            check_unique_key(
+                pool,
+                table,
+                index.column_index,
+                &row[index.column_index],
+                Some(rid),
+            )?;
+        }
+    }
+
+    index_delete(pool, table, old_row, rid)?;
+
     match update_record(pool, rid, row) {
-        Ok(()) => Ok(rid),
+        Ok(()) => {
+            index_insert(pool, table, row, rid)?;
+            Ok(rid)
+        }
         Err(err) if is_insufficient_space(&err) => {
-            delete_record(pool, rid)?;
+            // Old index entries already removed; remove heap record and re-insert.
+            let frame = pool.pin(rid.page_id)?;
+            let _ = pool.get_page_mut(frame)?.delete(rid.slot_id);
+            pool.mark_dirty(frame)?;
+            pool.unpin(frame)?;
             insert_row(pool, table, row)
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            // Best-effort restore of old index entries.
+            let _ = index_insert(pool, table, old_row, rid);
+            Err(err)
+        }
     }
 }
 

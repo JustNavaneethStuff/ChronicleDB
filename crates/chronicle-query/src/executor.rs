@@ -2,11 +2,13 @@
 
 use chronicle_catalog::{
     delete_record, insert_row, save_catalog, scan_table, update_row, Catalog, Column, Table,
+    TableIndex,
 };
 use chronicle_common::{DataType, Error, Result, Value};
+use chronicle_index::create_empty_index;
 use chronicle_sql::{
-    ColumnDef, CreateTableStmt, DeleteStmt, Expr, InsertStmt, OrderDirection, SelectItem,
-    SelectStmt, Statement, TypeName, UpdateStmt,
+    ColumnDef, CreateIndexStmt, CreateTableStmt, DeleteStmt, Expr, InsertStmt, OrderDirection,
+    SelectItem, SelectStmt, Statement, TypeName, UpdateStmt,
 };
 use chronicle_storage::BufferPool;
 
@@ -44,6 +46,10 @@ pub fn execute_statement(
             execute_create_table(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: 0 })
         }
+        Statement::CreateIndex(stmt) => {
+            execute_create_index(pool, catalog, stmt)?;
+            Ok(ExecResult::Done { rows_affected: 0 })
+        }
         Statement::Insert(stmt) => {
             let n = execute_insert(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
@@ -69,7 +75,89 @@ fn execute_create_table(
     for def in &stmt.columns {
         columns.push(column_from_def(catalog, def));
     }
-    catalog.create_table(stmt.name.name.clone(), columns)?;
+    let table_name = stmt.name.name.clone();
+    catalog.create_table(table_name.clone(), columns)?;
+
+    // Auto-create a unique B+ tree for PRIMARY KEY columns.
+    let pk = catalog.table(&table_name).and_then(|t| t.primary_key);
+    if let Some(pk_idx) = pk {
+        let root = create_empty_index(pool)?;
+        let index = TableIndex {
+            id: catalog.alloc_index_id(),
+            name: format!("{table_name}_pkey"),
+            column_index: pk_idx,
+            unique: true,
+            root,
+        };
+        catalog.add_index(&table_name, index)?;
+    }
+
+    save_catalog(pool, catalog)?;
+    pool.sync()?;
+    Ok(())
+}
+
+fn execute_create_index(
+    pool: &mut BufferPool,
+    catalog: &mut Catalog,
+    stmt: &CreateIndexStmt,
+) -> Result<()> {
+    let table_name = stmt.table.name.clone();
+    let column_index = {
+        let table = catalog
+            .table(&table_name)
+            .ok_or_else(|| Error::Catalog(format!("table `{table_name}` does not exist")))?;
+        table.column_index(&stmt.column.name).ok_or_else(|| {
+            Error::Catalog(format!(
+                "column `{}` not found in table `{table_name}`",
+                stmt.column.name
+            ))
+        })?
+    };
+
+    // Reject duplicate index names across the whole catalog.
+    for table in catalog.tables_slice() {
+        if table
+            .indexes
+            .iter()
+            .any(|idx| chronicle_catalog::names_eq(&idx.name, &stmt.name.name))
+        {
+            return Err(Error::Catalog(format!(
+                "index `{}` already exists",
+                stmt.name.name
+            )));
+        }
+    }
+
+    let mut root = create_empty_index(pool)?;
+    // Backfill from existing rows.
+    {
+        let table = catalog.table(&table_name).expect("checked");
+        let rows = scan_table(pool, table)?;
+        let unique = stmt.unique;
+        for (rid, row) in rows {
+            let key = &row[column_index];
+            if key.is_null() {
+                if unique {
+                    return Err(Error::Constraint(format!(
+                        "NULL value in unique index `{}`",
+                        stmt.name.name
+                    )));
+                }
+                continue;
+            }
+            root = chronicle_index::insert_key(pool, root, unique, key, rid)?;
+        }
+    }
+
+    let index = TableIndex {
+        id: catalog.alloc_index_id(),
+        name: stmt.name.name.clone(),
+        column_index,
+        unique: stmt.unique,
+        root,
+    };
+    catalog.add_index(&table_name, index)?;
     save_catalog(pool, catalog)?;
     pool.sync()?;
     Ok(())
@@ -149,7 +237,7 @@ fn execute_insert(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &InsertStm
             .len();
         let table = catalog.table_mut(&table_name).expect("checked above");
         insert_row(pool, table, &row)?;
-        if table.heap_pages.len() != before {
+        if table.heap_pages.len() != before || !table.indexes.is_empty() {
             pages_changed = true;
         }
         inserted = inserted.saturating_add(1);
@@ -313,6 +401,7 @@ fn execute_update(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &UpdateStm
     let mut updated = 0_u64;
     let mut pages_changed = false;
     for (rid, mut row) in targets {
+        let old_row = row.clone();
         {
             let table = catalog.table(&table_name).expect("checked");
             for &(idx, expr) in &assignments {
@@ -336,8 +425,8 @@ fn execute_update(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &UpdateStm
             .heap_pages
             .len();
         let table = catalog.table_mut(&table_name).expect("checked");
-        update_row(pool, table, rid, &row)?;
-        if table.heap_pages.len() != before {
+        update_row(pool, table, rid, &old_row, &row)?;
+        if table.heap_pages.len() != before || !table.indexes.is_empty() {
             pages_changed = true;
         }
         updated = updated.saturating_add(1);
@@ -364,11 +453,20 @@ fn execute_delete(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &DeleteStm
                 continue;
             }
         }
-        targets.push(rid);
+        targets.push((rid, row));
     }
 
-    for rid in &targets {
-        delete_record(pool, *rid)?;
+    let has_indexes = !catalog
+        .table(&table_name)
+        .expect("checked")
+        .indexes
+        .is_empty();
+    for (rid, row) in &targets {
+        let table = catalog.table_mut(&table_name).expect("checked");
+        delete_record(pool, table, *rid, row)?;
+    }
+    if has_indexes {
+        save_catalog(pool, catalog)?;
     }
     pool.sync()?;
     Ok(u64::try_from(targets.len()).unwrap_or(u64::MAX))

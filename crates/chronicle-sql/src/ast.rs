@@ -17,6 +17,8 @@ pub struct Script {
 pub enum Statement {
     /// `CREATE TABLE ...`
     CreateTable(CreateTableStmt),
+    /// `CREATE [UNIQUE] INDEX ...`
+    CreateIndex(CreateIndexStmt),
     /// `INSERT INTO ...`
     Insert(InsertStmt),
     /// `SELECT ...` (boxed to keep [`Statement`] smaller).
@@ -33,6 +35,7 @@ impl Statement {
     pub const fn span(&self) -> Span {
         match self {
             Self::CreateTable(s) => s.span,
+            Self::CreateIndex(s) => s.span,
             Self::Insert(s) => s.span,
             Self::Select(s) => s.span,
             Self::Update(s) => s.span,
@@ -68,6 +71,21 @@ pub struct CreateTableStmt {
     pub name: Ident,
     /// Column definitions.
     pub columns: Vec<ColumnDef>,
+    /// Statement span.
+    pub span: Span,
+}
+
+/// `CREATE [UNIQUE] INDEX name ON table (column)`
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateIndexStmt {
+    /// Index name.
+    pub name: Ident,
+    /// Table name.
+    pub table: Ident,
+    /// Indexed column name.
+    pub column: Ident,
+    /// Whether the index enforces uniqueness.
+    pub unique: bool,
     /// Statement span.
     pub span: Span,
 }

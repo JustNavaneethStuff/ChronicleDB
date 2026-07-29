@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use chronicle_common::{ColumnId, Error, Result, TableId};
+use chronicle_common::{ColumnId, Error, IndexId, Result, TableId};
 
 use crate::column::Column;
+use crate::index_meta::TableIndex;
 use crate::name::{lookup_key, names_eq};
 use crate::table::Table;
 
@@ -13,6 +14,7 @@ use crate::table::Table;
 pub struct Catalog {
     next_table_id: u64,
     next_column_id: u64,
+    next_index_id: u64,
     /// Lookup from lowercase table name to index in [`Catalog::tables`].
     by_name: HashMap<String, usize>,
     /// Tables in creation order.
@@ -70,10 +72,17 @@ impl Catalog {
         self.next_column_id
     }
 
+    /// Next index id counter (for persistence).
+    #[must_use]
+    pub fn next_index_id_value(&self) -> u64 {
+        self.next_index_id
+    }
+
     /// Restores id counters after loading from disk.
-    pub fn set_id_counters(&mut self, next_table_id: u64, next_column_id: u64) {
+    pub fn set_id_counters(&mut self, next_table_id: u64, next_column_id: u64, next_index_id: u64) {
         self.next_table_id = next_table_id;
         self.next_column_id = next_column_id;
+        self.next_index_id = next_index_id;
     }
 
     /// Restores a previously persisted table into the catalog.
@@ -151,6 +160,42 @@ impl Catalog {
         let id = ColumnId(self.next_column_id);
         self.next_column_id = self.next_column_id.saturating_add(1);
         id
+    }
+
+    /// Allocates the next index identifier.
+    pub fn alloc_index_id(&mut self) -> IndexId {
+        let id = IndexId(self.next_index_id);
+        self.next_index_id = self.next_index_id.saturating_add(1);
+        id
+    }
+
+    /// Adds an index descriptor to a table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Catalog`] when the table or index name is invalid.
+    pub fn add_index(&mut self, table_name: &str, index: TableIndex) -> Result<()> {
+        let table = self
+            .table_mut(table_name)
+            .ok_or_else(|| Error::Catalog(format!("table `{table_name}` does not exist")))?;
+        if table
+            .indexes
+            .iter()
+            .any(|existing| names_eq(&existing.name, &index.name))
+        {
+            return Err(Error::Catalog(format!(
+                "index `{}` already exists on table `{table_name}`",
+                index.name
+            )));
+        }
+        if index.column_index >= table.columns.len() {
+            return Err(Error::Catalog(format!(
+                "index column index {} out of range for table `{table_name}`",
+                index.column_index
+            )));
+        }
+        table.indexes.push(index);
+        Ok(())
     }
 }
 

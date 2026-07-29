@@ -77,4 +77,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–6 are live: workspace, SQL, persistent heap tables, and a pin/unpin buffer pool with LRU eviction. Phase 7 adds B+ tree indexes. See [ROADMAP.md](ROADMAP.md).
+Phases 1–7 are live: SQL, persistent heaps, buffer pool, and B+ tree indexes. Phase 8 adds query planning. See [ROADMAP.md](ROADMAP.md).

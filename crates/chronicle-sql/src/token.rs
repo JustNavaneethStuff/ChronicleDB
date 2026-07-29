@@ -168,6 +168,12 @@ pub enum Keyword {
     Set,
     /// `DELETE`
     Delete,
+    /// `INDEX`
+    Index,
+    /// `UNIQUE`
+    Unique,
+    /// `ON`
+    On,
 }
 
 impl Keyword {
@@ -206,6 +212,9 @@ impl Keyword {
             Self::Update => "UPDATE",
             Self::Set => "SET",
             Self::Delete => "DELETE",
+            Self::Index => "INDEX",
+            Self::Unique => "UNIQUE",
+            Self::On => "ON",
         }
     }
 
@@ -244,6 +253,9 @@ impl Keyword {
             "UPDATE" => Some(Self::Update),
             "SET" => Some(Self::Set),
             "DELETE" => Some(Self::Delete),
+            "INDEX" => Some(Self::Index),
+            "UNIQUE" => Some(Self::Unique),
+            "ON" => Some(Self::On),
             _ => None,
         }
     }

@@ -3,9 +3,9 @@
 //! Malformed input yields [`SqlError`]; the parser never panics on user SQL.
 
 use crate::ast::{
-    Assignment, BinaryOp, ColumnDef, CreateTableStmt, DeleteStmt, Expr, Ident, InsertStmt, Literal,
-    OrderBy, OrderDirection, Script, SelectItem, SelectStmt, Statement, TypeName, UnaryOp,
-    UpdateStmt,
+    Assignment, BinaryOp, ColumnDef, CreateIndexStmt, CreateTableStmt, DeleteStmt, Expr, Ident,
+    InsertStmt, Literal, OrderBy, OrderDirection, Script, SelectItem, SelectStmt, Statement,
+    TypeName, UnaryOp, UpdateStmt,
 };
 use crate::error::SqlError;
 use crate::lexer;
@@ -81,9 +81,7 @@ impl<'a> Parser<'a> {
 
     fn parse_statement(&mut self) -> Result<Statement, SqlError> {
         match &self.peek().kind {
-            TokenKind::Keyword(Keyword::Create) => {
-                Ok(Statement::CreateTable(self.parse_create_table()?))
-            }
+            TokenKind::Keyword(Keyword::Create) => self.parse_create(),
             TokenKind::Keyword(Keyword::Insert) => Ok(Statement::Insert(self.parse_insert()?)),
             TokenKind::Keyword(Keyword::Select) => {
                 Ok(Statement::Select(Box::new(self.parse_select()?)))
@@ -104,10 +102,47 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_create_table(&mut self) -> Result<CreateTableStmt, SqlError> {
+    fn parse_create(&mut self) -> Result<Statement, SqlError> {
         let start = self.peek().span;
         self.expect_keyword(Keyword::Create)?;
+        if self.eat_keyword(Keyword::Unique) {
+            self.expect_keyword(Keyword::Index)?;
+            return Ok(Statement::CreateIndex(
+                self.parse_create_index_body(start, true)?,
+            ));
+        }
+        if self.eat_keyword(Keyword::Index) {
+            return Ok(Statement::CreateIndex(
+                self.parse_create_index_body(start, false)?,
+            ));
+        }
         self.expect_keyword(Keyword::Table)?;
+        Ok(Statement::CreateTable(self.parse_create_table_body(start)?))
+    }
+
+    fn parse_create_index_body(
+        &mut self,
+        start: Span,
+        unique: bool,
+    ) -> Result<CreateIndexStmt, SqlError> {
+        let name = self.expect_ident("expected index name")?;
+        self.expect_keyword(Keyword::On)?;
+        let table = self.expect_ident("expected table name")?;
+        self.expect(&TokenKind::LeftParen, "expected `(` after table name")?;
+        let column = self.expect_ident("expected column name")?;
+        let end = self
+            .expect(&TokenKind::RightParen, "expected `)` after column name")?
+            .span;
+        Ok(CreateIndexStmt {
+            name,
+            table,
+            column,
+            unique,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_create_table_body(&mut self, start: Span) -> Result<CreateTableStmt, SqlError> {
         let name = self.expect_ident("expected table name")?;
         self.expect(&TokenKind::LeftParen, "expected `(` after table name")?;
         let mut columns = Vec::new();

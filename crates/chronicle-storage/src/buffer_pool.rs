@@ -153,6 +153,24 @@ impl BufferPool {
         self.file.allocate_heap_page()
     }
 
+    /// Allocates a new index leaf page on disk (not yet pinned).
+    ///
+    /// # Errors
+    ///
+    /// Propagates file-manager allocation errors.
+    pub fn allocate_index_leaf_page(&mut self) -> Result<PageId> {
+        self.file.allocate_index_leaf_page()
+    }
+
+    /// Allocates a new index internal page on disk (not yet pinned).
+    ///
+    /// # Errors
+    ///
+    /// Propagates file-manager allocation errors.
+    pub fn allocate_index_internal_page(&mut self) -> Result<PageId> {
+        self.file.allocate_index_internal_page()
+    }
+
     /// Pins `page_id`, loading it from disk on a miss.
     ///
     /// # Errors
@@ -167,8 +185,7 @@ impl BufferPool {
             if was_unpinned {
                 self.remove_from_lru(frame_id);
             }
-            self.frames[frame_id].pin_count =
-                self.frames[frame_id].pin_count.saturating_add(1);
+            self.frames[frame_id].pin_count = self.frames[frame_id].pin_count.saturating_add(1);
             return Ok(frame_id);
         }
 

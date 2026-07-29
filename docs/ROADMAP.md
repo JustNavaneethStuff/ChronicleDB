@@ -41,14 +41,16 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Reopen and query persisted data
 - [x] SQL `UPDATE` / `DELETE`
 
-## Phase 6 — Buffer pool (current)
+## Phase 6 — Buffer pool
 
 - [x] Pin/unpin, dirty tracking, LRU, metrics
 - [x] Heap and catalog I/O through the pool
 
-## Phase 7 — B+ tree indexes
+## Phase 7 — B+ tree indexes (current)
 
-- Persistent unique indexes, splits, range scans
+- [x] Persistent unique indexes, splits, range scans
+- [x] Auto PK index + `CREATE [UNIQUE] INDEX`
+- [x] Index maintenance on INSERT/UPDATE/DELETE
 
 ## Phase 8 — Query planning and optimization
 
