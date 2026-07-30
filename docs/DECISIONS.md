@@ -69,3 +69,10 @@
 - **Context:** Need persistent unique indexes with splits and range scans without inventing a second page allocator.
 - **Decision:** Store B+ tree nodes as slotted pages (`IndexLeaf` / `IndexInternal`), rebuild sorted entries on mutation, auto-create a unique index for `PRIMARY KEY`, and support `CREATE [UNIQUE] INDEX`. Catalog version 2 persists index metadata and roots.
 - **Consequences:** Simple page reuse via the buffer pool; rebuild-on-write is clear for teaching but not the densest packing; no leaf merges yet on delete.
+
+## ADR-0011: Logical/physical plans with volcano iterators
+
+- **Status:** Accepted (Phase 8)
+- **Context:** Direct heap-scan SELECT hid access-path choices and made EXPLAIN impossible.
+- **Decision:** Build a logical tree (`Scan`/`Filter`/`Sort`/`Limit`/`Project`), optimize to physical operators including `IndexLookup`/`IndexRange` for simple indexed predicates, execute via volcano-style `next_tuple` iterators, and expose trees through `EXPLAIN SELECT`.
+- **Consequences:** Clear teaching pipeline; residual filters keep results correct when bounds are inclusive-only; no cost-based optimization yet.

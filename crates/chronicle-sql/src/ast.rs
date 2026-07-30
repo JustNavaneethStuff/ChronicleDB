@@ -23,6 +23,8 @@ pub enum Statement {
     Insert(InsertStmt),
     /// `SELECT ...` (boxed to keep [`Statement`] smaller).
     Select(Box<SelectStmt>),
+    /// `EXPLAIN <statement>`
+    Explain(Box<Statement>),
     /// `UPDATE ...`
     Update(UpdateStmt),
     /// `DELETE FROM ...`
@@ -38,6 +40,7 @@ impl Statement {
             Self::CreateIndex(s) => s.span,
             Self::Insert(s) => s.span,
             Self::Select(s) => s.span,
+            Self::Explain(s) => s.span(),
             Self::Update(s) => s.span,
             Self::Delete(s) => s.span,
         }

@@ -1,3 +1,12 @@
 # Query engine
 
-Not implemented in Phase 1. Future phases will separate logical planning, rule-based optimization, physical operators, and iterator-style execution.
+Phase 8 separates planning from execution:
+
+1. **Logical plan** — `Scan` → `Filter` → `Sort` → `Limit` → `Project`
+2. **Physical plan** — chooses `SeqScan`, `IndexLookup`, or `IndexRange` when a
+   simple equality/range predicate matches an indexed column; residual filters
+   remain as `Filter` operators
+3. **Volcano iterators** — each physical operator exposes `next_tuple`
+4. **`EXPLAIN`** — prints logical and physical trees as text rows
+
+See `crates/chronicle-query/src/plan` and `execute.rs`.

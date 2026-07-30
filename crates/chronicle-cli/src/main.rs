@@ -150,7 +150,10 @@ fn handle_meta(database: &Database, command: &str, out: &mut impl Write) -> io::
             writeln!(out, "  .quit              Exit the shell")?;
             writeln!(out, "SQL:")?;
             writeln!(out, "  CREATE/INSERT/SELECT/UPDATE/DELETE (end with `;`)")?;
-            writeln!(out, "Note: Phase 7 maintains B+ tree indexes for PK and CREATE INDEX.")?;
+            writeln!(
+                out,
+                "Note: Phase 7 maintains B+ tree indexes for PK and CREATE INDEX."
+            )?;
             Ok(true)
         }
         ".tables" => {

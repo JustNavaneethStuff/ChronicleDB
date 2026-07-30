@@ -254,6 +254,7 @@ fn statement_kind(statement: &Statement) -> &'static str {
         Statement::CreateIndex(_) => "CREATE INDEX",
         Statement::Insert(_) => "INSERT",
         Statement::Select(_) => "SELECT",
+        Statement::Explain(_) => "EXPLAIN",
         Statement::Update(_) => "UPDATE",
         Statement::Delete(_) => "DELETE",
     }

@@ -1,6 +1,6 @@
 # SQL support
 
-## Status (Phase 7)
+## Status (Phase 8)
 
 | Feature | Parsed | Executed | Persistent |
 | --- | --- | --- | --- |
@@ -8,6 +8,7 @@
 | `CREATE [UNIQUE] INDEX` | Yes | Yes | Yes |
 | `INSERT` | Yes | Yes | Yes |
 | `SELECT` (+ WHERE/ORDER/LIMIT) | Yes | Yes | Yes |
+| `EXPLAIN SELECT` | Yes | Yes | n/a |
 | `UPDATE` | Yes | Yes | Yes |
 | `DELETE` | Yes | Yes | Yes |
 | `PRIMARY KEY` / `NOT NULL` | Yes | Yes | Yes |
@@ -15,7 +16,7 @@
 ## Not available yet
 
 - `DROP TABLE` / `DROP INDEX`
-- Index-only SELECT plans / `EXPLAIN`
+- Cost-based optimization / statistics
 - Joins, aggregates, `GROUP BY`, `HAVING`
 - Transactions / WAL / crash recovery
 
@@ -25,5 +26,6 @@
 - At most one `PRIMARY KEY` column per table; a unique B+ tree (`{table}_pkey`) is created automatically.
 - `CREATE INDEX` builds a single-column B+ tree and backfills existing rows.
 - Unique indexes reject duplicate (and NULL) keys.
+- Equality / range predicates on indexed columns use `IndexLookup` / `IndexRange` (see `EXPLAIN`).
 - `WHERE` keeps only SQL `TRUE` rows.
 - Heap pages are cached in a buffer pool (default 64 frames).

@@ -13,7 +13,7 @@ pub mod table;
 
 pub use catalog::Catalog;
 pub use column::Column;
-pub use heap::{delete_record, insert_row, scan_table, update_row};
+pub use heap::{delete_record, fetch_row, insert_row, scan_table, update_row};
 pub use index_maint::{check_unique_key, index_delete, index_insert};
 pub use index_meta::TableIndex;
 pub use name::{lookup_key, names_eq};
