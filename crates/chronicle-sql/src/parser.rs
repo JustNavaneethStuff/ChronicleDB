@@ -3,9 +3,9 @@
 //! Malformed input yields [`SqlError`]; the parser never panics on user SQL.
 
 use crate::ast::{
-    Assignment, BinaryOp, ColumnDef, CreateIndexStmt, CreateTableStmt, DeleteStmt, Expr, Ident,
-    InsertStmt, Literal, OrderBy, OrderDirection, Script, SelectItem, SelectStmt, Statement,
-    TypeName, UnaryOp, UpdateStmt,
+    Assignment, BeginStmt, BinaryOp, ColumnDef, CommitStmt, CreateIndexStmt, CreateTableStmt,
+    DeleteStmt, Expr, Ident, InsertStmt, Literal, OrderBy, OrderDirection, RollbackStmt, Script,
+    SelectItem, SelectStmt, Statement, TypeName, UnaryOp, UpdateStmt,
 };
 use crate::error::SqlError;
 use crate::lexer;
@@ -100,18 +100,50 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Keyword(Keyword::Update) => Ok(Statement::Update(self.parse_update()?)),
             TokenKind::Keyword(Keyword::Delete) => Ok(Statement::Delete(self.parse_delete()?)),
+            TokenKind::Keyword(Keyword::Begin) => Ok(Statement::Begin(self.parse_begin()?)),
+            TokenKind::Keyword(Keyword::Commit) => Ok(Statement::Commit(self.parse_commit()?)),
+            TokenKind::Keyword(Keyword::Rollback) => {
+                Ok(Statement::Rollback(self.parse_rollback()?))
+            }
             _ => {
                 let tok = self.peek().clone();
                 Err(SqlError::parse(
                     self.source,
                     tok.span,
                     format!(
-                        "expected CREATE, INSERT, SELECT, UPDATE, DELETE, or EXPLAIN statement, found {}",
+                        "expected CREATE, INSERT, SELECT, UPDATE, DELETE, EXPLAIN, BEGIN, COMMIT, or ROLLBACK statement, found {}",
                         tok.kind
                     ),
                 ))
             }
         }
+    }
+
+    fn parse_begin(&mut self) -> Result<BeginStmt, SqlError> {
+        let start = self.peek().span;
+        self.expect_keyword(Keyword::Begin)?;
+        let _ = self.eat_keyword(Keyword::Transaction);
+        Ok(BeginStmt {
+            span: start.merge(self.previous_span()),
+        })
+    }
+
+    fn parse_commit(&mut self) -> Result<CommitStmt, SqlError> {
+        let start = self.peek().span;
+        self.expect_keyword(Keyword::Commit)?;
+        let _ = self.eat_keyword(Keyword::Transaction);
+        Ok(CommitStmt {
+            span: start.merge(self.previous_span()),
+        })
+    }
+
+    fn parse_rollback(&mut self) -> Result<RollbackStmt, SqlError> {
+        let start = self.peek().span;
+        self.expect_keyword(Keyword::Rollback)?;
+        let _ = self.eat_keyword(Keyword::Transaction);
+        Ok(RollbackStmt {
+            span: start.merge(self.previous_span()),
+        })
     }
 
     fn parse_create(&mut self) -> Result<Statement, SqlError> {
@@ -801,6 +833,15 @@ mod tests {
         assert!(stmt.columns[1].not_null);
         assert!(!stmt.columns[2].not_null);
         assert_eq!(stmt.columns[2].data_type, TypeName::Boolean);
+    }
+
+    #[test]
+    fn parse_transaction_statements() {
+        let script = parse("BEGIN TRANSACTION; COMMIT; ROLLBACK TRANSACTION;").expect("parse txn");
+        assert_eq!(script.statements.len(), 3);
+        assert!(matches!(script.statements[0], Statement::Begin(_)));
+        assert!(matches!(script.statements[1], Statement::Commit(_)));
+        assert!(matches!(script.statements[2], Statement::Rollback(_)));
     }
 
     #[test]

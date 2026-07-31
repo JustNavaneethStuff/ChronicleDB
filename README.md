@@ -8,7 +8,7 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 8)
+## Feature status (Phase 9)
 
 | Area | Status |
 | --- | --- |
@@ -21,7 +21,8 @@ Building a small database is one of the best ways to learn systems programming e
 | Persistent catalog + heap tables | Done |
 | Buffer pool (pin/unpin, LRU, metrics) | Done |
 | B+ tree indexes (unique, splits, range) | Done |
-| Transactions, WAL, recovery | Later phases |
+| `BEGIN` / `COMMIT` / `ROLLBACK` + table locks | Done |
+| WAL, crash recovery | Later phases |
 
 ## Example (target experience)
 
@@ -36,7 +37,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 8 adds logical/physical plans, volcano-style iterators, index access paths, and `EXPLAIN`.
+Phase 9 adds `BEGIN` / `COMMIT` / `ROLLBACK` and table-level locks (no WAL yet).
 
 ## Architecture
 
@@ -57,6 +58,7 @@ flowchart BT
   catalog --> common
   index --> common
   query --> common
+  query --> txn
   txn --> common
   db --> common
   db --> sql
@@ -163,14 +165,14 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 - Optimizer is rule-based only (no cost model / statistics).
 - No leaf merges on delete; no `DROP INDEX`.
-- No transactions, WAL, or crash recovery yet.
+- No WAL or crash recovery yet (transactions are process-local).
 - Catalog must fit on a single page.
 - No joins / aggregates / `DROP TABLE` yet.
 - Not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 9 — transactions and locking**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 10 — WAL and recovery**.
 
 ## License
 

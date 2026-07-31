@@ -72,6 +72,10 @@ pub struct BufferPool {
     /// Unpinned frames ordered LRU → MRU (`front` is the next eviction victim).
     lru: VecDeque<FrameId>,
     metrics: BufferPoolMetrics,
+    /// When true, dirty frames are not flushed on eviction (txn rollback safety).
+    txn_active: bool,
+    /// Pages allocated while [`Self::txn_active`] is set (freed on abort).
+    txn_allocated: Vec<PageId>,
 }
 
 impl BufferPool {
@@ -93,6 +97,8 @@ impl BufferPool {
             page_table: HashMap::new(),
             lru: VecDeque::new(),
             metrics: BufferPoolMetrics::default(),
+            txn_active: false,
+            txn_allocated: Vec::new(),
         })
     }
 
@@ -150,7 +156,9 @@ impl BufferPool {
     ///
     /// Propagates file-manager allocation errors.
     pub fn allocate_heap_page(&mut self) -> Result<PageId> {
-        self.file.allocate_heap_page()
+        let page_id = self.file.allocate_heap_page()?;
+        self.record_allocation(page_id);
+        Ok(page_id)
     }
 
     /// Allocates a new index leaf page on disk (not yet pinned).
@@ -159,7 +167,9 @@ impl BufferPool {
     ///
     /// Propagates file-manager allocation errors.
     pub fn allocate_index_leaf_page(&mut self) -> Result<PageId> {
-        self.file.allocate_index_leaf_page()
+        let page_id = self.file.allocate_index_leaf_page()?;
+        self.record_allocation(page_id);
+        Ok(page_id)
     }
 
     /// Allocates a new index internal page on disk (not yet pinned).
@@ -168,7 +178,113 @@ impl BufferPool {
     ///
     /// Propagates file-manager allocation errors.
     pub fn allocate_index_internal_page(&mut self) -> Result<PageId> {
-        self.file.allocate_index_internal_page()
+        let page_id = self.file.allocate_index_internal_page()?;
+        self.record_allocation(page_id);
+        Ok(page_id)
+    }
+
+    /// Marks the start of a transactional unit of work.
+    ///
+    /// Dirty frames will not be flushed on eviction until
+    /// [`Self::end_transaction_work`] or [`Self::abort_transaction_work`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when a transaction is already active on the pool.
+    pub fn begin_transaction_work(&mut self) -> Result<()> {
+        if self.txn_active {
+            return Err(Error::Storage(
+                "buffer pool already has an active transaction".to_owned(),
+            ));
+        }
+        self.txn_active = true;
+        self.txn_allocated.clear();
+        Ok(())
+    }
+
+    /// Ends transactional protection after a successful commit (caller syncs).
+    pub fn end_transaction_work(&mut self) {
+        self.txn_active = false;
+        self.txn_allocated.clear();
+    }
+
+    /// Rolls back in-memory dirty pages and frees pages allocated in this txn.
+    ///
+    /// Existing dirty pages are reloaded from disk. Newly allocated pages are
+    /// discarded from the pool and returned to the free list.
+    ///
+    /// # Errors
+    ///
+    /// Propagates reload or free-list errors.
+    pub fn abort_transaction_work(&mut self) -> Result<()> {
+        if !self.txn_active {
+            return Err(Error::Storage(
+                "buffer pool has no active transaction to abort".to_owned(),
+            ));
+        }
+
+        let allocated: Vec<PageId> = self.txn_allocated.drain(..).collect();
+        let dirty_frames: Vec<FrameId> = self
+            .frames
+            .iter()
+            .enumerate()
+            .filter_map(|(id, frame)| {
+                if frame.dirty && frame.page_id.is_some() {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for frame_id in dirty_frames {
+            let Some(page_id) = self.frames[frame_id].page_id else {
+                continue;
+            };
+            if allocated.contains(&page_id) {
+                self.discard_frame(frame_id);
+                continue;
+            }
+            if self.frames[frame_id].pin_count != 0 {
+                return Err(Error::Storage(format!(
+                    "cannot abort: page {} is still pinned",
+                    page_id.0
+                )));
+            }
+            let page = self.file.read_heap_page(page_id)?;
+            self.frames[frame_id].page = Some(page);
+            self.frames[frame_id].dirty = false;
+        }
+
+        for page_id in allocated {
+            if let Some(&frame_id) = self.page_table.get(&page_id) {
+                if self.frames[frame_id].pin_count != 0 {
+                    return Err(Error::Storage(format!(
+                        "cannot abort: allocated page {} is still pinned",
+                        page_id.0
+                    )));
+                }
+                self.discard_frame(frame_id);
+            }
+            self.file.free_page(page_id)?;
+        }
+
+        self.txn_active = false;
+        Ok(())
+    }
+
+    fn record_allocation(&mut self, page_id: PageId) {
+        if self.txn_active {
+            self.txn_allocated.push(page_id);
+        }
+    }
+
+    fn discard_frame(&mut self, frame_id: FrameId) {
+        if let Some(page_id) = self.frames[frame_id].page_id {
+            self.page_table.remove(&page_id);
+        }
+        self.remove_from_lru(frame_id);
+        self.frames[frame_id] = Frame::empty();
     }
 
     /// Pins `page_id`, loading it from disk on a miss.
@@ -314,15 +430,30 @@ impl BufferPool {
         if let Some(frame_id) = self.frames.iter().position(Frame::is_free) {
             return Ok(frame_id);
         }
+        let mut skipped_dirty = Vec::new();
         while let Some(frame_id) = self.lru.pop_front() {
-            if self.frames[frame_id].pin_count == 0 && !self.frames[frame_id].is_free() {
-                self.evict_frame(frame_id)?;
-                return Ok(frame_id);
+            if self.frames[frame_id].pin_count != 0 || self.frames[frame_id].is_free() {
+                continue;
             }
+            if self.txn_active && self.frames[frame_id].dirty {
+                // Keep dirty pages resident until commit/abort.
+                skipped_dirty.push(frame_id);
+                continue;
+            }
+            self.evict_frame(frame_id)?;
+            for id in skipped_dirty {
+                self.lru.push_back(id);
+            }
+            return Ok(frame_id);
         }
-        Err(Error::Storage(
-            "buffer pool exhausted: all frames are pinned".to_owned(),
-        ))
+        for id in skipped_dirty {
+            self.lru.push_back(id);
+        }
+        Err(Error::Storage(if self.txn_active {
+            "buffer pool exhausted during transaction: cannot evict dirty frames".to_owned()
+        } else {
+            "buffer pool exhausted: all frames are pinned".to_owned()
+        }))
     }
 
     fn evict_frame(&mut self, frame_id: FrameId) -> Result<()> {
@@ -439,5 +570,39 @@ mod tests {
         let _fa = pool.pin(a).unwrap();
         let err = pool.pin(b).unwrap_err();
         assert!(err.to_string().contains("exhausted"));
+    }
+
+    #[test]
+    fn abort_transaction_reloads_dirty_pages() {
+        let (_dir, mut pool) = open_pool(4);
+        let page_id = pool.allocate_heap_page().unwrap();
+        {
+            let frame = pool.pin(page_id).unwrap();
+            pool.get_page_mut(frame)
+                .unwrap()
+                .insert(b"committed")
+                .unwrap();
+            pool.mark_dirty(frame).unwrap();
+            pool.unpin(frame).unwrap();
+            pool.sync().unwrap();
+        }
+
+        pool.begin_transaction_work().unwrap();
+        {
+            let frame = pool.pin(page_id).unwrap();
+            pool.get_page_mut(frame).unwrap().insert(b"dirty").unwrap();
+            pool.mark_dirty(frame).unwrap();
+            pool.unpin(frame).unwrap();
+        }
+        pool.abort_transaction_work().unwrap();
+
+        let frame = pool.pin(page_id).unwrap();
+        let bytes = pool
+            .get_page(frame)
+            .unwrap()
+            .get(chronicle_common::SlotId(0))
+            .unwrap();
+        assert_eq!(bytes, b"committed");
+        pool.unpin(frame).unwrap();
     }
 }

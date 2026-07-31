@@ -1,6 +1,6 @@
 # SQL support
 
-## Status (Phase 8)
+## Status (Phase 9)
 
 | Feature | Parsed | Executed | Persistent |
 | --- | --- | --- | --- |
@@ -12,13 +12,14 @@
 | `UPDATE` | Yes | Yes | Yes |
 | `DELETE` | Yes | Yes | Yes |
 | `PRIMARY KEY` / `NOT NULL` | Yes | Yes | Yes |
+| `BEGIN` / `COMMIT` / `ROLLBACK` | Yes | Yes | Yes (on commit) |
 
 ## Not available yet
 
 - `DROP TABLE` / `DROP INDEX`
 - Cost-based optimization / statistics
 - Joins, aggregates, `GROUP BY`, `HAVING`
-- Transactions / WAL / crash recovery
+- WAL / crash recovery
 
 ## Semantics notes
 
@@ -29,3 +30,4 @@
 - Equality / range predicates on indexed columns use `IndexLookup` / `IndexRange` (see `EXPLAIN`).
 - `WHERE` keeps only SQL `TRUE` rows.
 - Heap pages are cached in a buffer pool (default 64 frames).
+- Statements outside `BEGIN`…`COMMIT` autocommit; table locks are Shared for reads and Exclusive for writes. See [TRANSACTIONS.md](TRANSACTIONS.md).
