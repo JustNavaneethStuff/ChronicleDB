@@ -77,4 +77,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–3 are live: workspace, SQL parsing, and in-memory execution. Persistence begins in Phase 4. See [ROADMAP.md](ROADMAP.md).
+Phases 1–4 are live: workspace, SQL parsing, in-memory execution, and the page/file storage engine. Phase 5 wires catalog/heap persistence. See [ROADMAP.md](ROADMAP.md).

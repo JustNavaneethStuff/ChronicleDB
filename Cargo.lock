@@ -143,6 +143,7 @@ name = "chronicle-storage"
 version = "0.1.0"
 dependencies = [
  "chronicle-common",
+ "tempfile",
 ]
 
 [[package]]

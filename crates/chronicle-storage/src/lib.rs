@@ -1,38 +1,18 @@
-//! Page-based storage, file manager, and buffer pool.
+//! Page-based storage and file management for ChronicleDB.
 //!
-//! Implementation begins in Phase 4.
+//! Phase 4 provides slotted pages and a file manager. The SQL engine still uses
+//! the in-memory catalog; Phase 5 will persist heap tables through this layer.
 
 #![forbid(unsafe_code)]
 
-use chronicle_common::{Error, DEFAULT_PAGE_SIZE};
+pub mod checksum;
+pub mod file_manager;
+pub mod page;
+pub mod slotted;
 
-/// Placeholder until the storage engine is implemented.
-#[must_use]
-pub fn phase_status() -> &'static str {
-    "chronicle-storage: Phase 4 pending"
-}
-
-/// Returns the default page size used by ChronicleDB.
-#[must_use]
-pub const fn default_page_size() -> usize {
-    DEFAULT_PAGE_SIZE
-}
-
-/// Reserved hook for future storage open.
-///
-/// # Errors
-///
-/// Always returns [`Error::NotImplemented`] in Phase 1.
-pub fn open_placeholder(_path: &str) -> chronicle_common::Result<()> {
-    Err(Error::NotImplemented("page storage"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_page_size_matches_common() {
-        assert_eq!(default_page_size(), 4096);
-    }
-}
+pub use file_manager::FileManager;
+pub use page::{
+    default_page_size, validate_page_size, PageType, FILE_HEADER_LEN, FILE_MAGIC, FORMAT_VERSION,
+    PAGE_HEADER_LEN, SLOT_ENTRY_LEN,
+};
+pub use slotted::SlottedPage;

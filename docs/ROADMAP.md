@@ -20,7 +20,7 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Parser error quality and tests
 - [x] Wire parse validation through `Database::execute` / `query`
 
-## Phase 3 — In-memory execution prototype (current)
+## Phase 3 — In-memory execution prototype
 
 - [x] In-memory catalog and tables
 - [x] Create / insert / select with filter and projection
@@ -28,10 +28,11 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Interactive CLI REPL (`.help`, `.tables`, `.schema`, `.quit`)
 - [x] End-to-end SQL before disk complexity
 
-## Phase 4 — Page and file storage
+## Phase 4 — Page and file storage (current)
 
-- File format, slotted pages, file manager
-- Persist and reopen pages; corruption tests
+- [x] File format, slotted pages, file manager
+- [x] Persist and reopen pages; corruption tests
+- [x] Storage format documentation matching the implementation
 
 ## Phase 5 — Persistent catalog and heap tables
 

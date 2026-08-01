@@ -1,9 +1,107 @@
 # Storage format
 
-Phase 1 has no on-disk format yet. Defaults chosen for later phases:
+ChronicleDB uses an explicit little-endian binary layout. Core structures are
+serialized by hand (not via a general-purpose object serializer).
 
-- Default page size: **4096** bytes (`chronicle_common::DEFAULT_PAGE_SIZE`)
-- Explicit little-endian binary layouts (to be documented with byte offsets in Phase 4)
-- Hand-designed serialization (not general-purpose object serializers for core structures)
+**Format version:** `1`  
+**Endianness:** little-endian  
+**Default page size:** `4096` bytes (power of two, must fit in `u16` offsets)  
+**Compatibility:** files with a different magic or version are rejected on open.
 
-This file will be updated when the file header and page layout are implemented.
+## File layout
+
+```text
+offset 0                  page_size
+|-------------------------|-------------------------|----
+| page 0 (meta)           | page 1 (heap/free/...)  | ...
+|-------------------------|-------------------------|----
+```
+
+Page `N` begins at file offset `N * page_size`.
+
+## Meta page / file header (page 0)
+
+The first [`FILE_HEADER_LEN`](../crates/chronicle-storage/src/page.rs) = **32** bytes:
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| 0 | 4 | `magic` | ASCII `CNDB` (`0x434E4442` LE bytes) |
+| 4 | 2 | `version` | Format version (`1`) |
+| 6 | 2 | `reserved` | Must be zero |
+| 8 | 4 | `page_size` | Page size in bytes |
+| 12 | 4 | `page_count` | Total pages including meta (≥ 1) |
+| 16 | 4 | `free_list_head` | Head page id of free list, or `0` |
+| 20 | 8 | `reserved` | Must be zero |
+| 28 | 4 | `checksum` | CRC-32 of bytes `0..28` with this field treated as zero |
+
+Remaining bytes of page 0 are zero-filled.
+
+### Free list
+
+Freed data pages are linked as a singly linked list. A free page stores the next
+free page id as a little-endian `u32` at offset `0`. `free_list_head == 0` means
+the list is empty. Page 0 is never freed.
+
+## Heap (slotted) page layout
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| 0 | 4 | `page_id` | Page number |
+| 4 | 1 | `page_type` | `2` = heap |
+| 5 | 1 | `flags` | Reserved (0) |
+| 6 | 2 | `slot_count` | Directory entries (includes deleted slots) |
+| 8 | 2 | `lower` | End of slot directory / start of free space |
+| 10 | 2 | `upper` | Start of record region |
+| 12 | 4 | `checksum` | CRC-32 of the page with this field zeroed |
+
+Constants:
+
+- `PAGE_HEADER_LEN = 16`
+- `SLOT_ENTRY_LEN = 4`
+
+```text
+0          16      lower              upper           page_size
+|----------|-------|-------------------|---------------|
+| header   | slots | free space        | records       |
+|----------|-------|-------------------|---------------|
+```
+
+### Slot directory entry
+
+Slots begin at offset 16. Entry `i` is at `16 + 4*i`:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 2 | record `offset` |
+| 2 | 2 | record `length` (`0` = deleted) |
+
+Records grow downward from the end of the page. Free space is `upper - lower`.
+
+### Record identifiers
+
+`RecordId { page_id, slot_id }` is stable:
+
+- Deleting a record sets `length = 0` but keeps the slot index.
+- Later inserts may reuse deleted slots.
+- Compaction rewrites live records tightly and **preserves slot indices**.
+- Moved/updated records that relocate within a page keep the same `slot_id`.
+
+### Checksums
+
+CRC-32 (ISO-HDLC / zlib polynomial, reflected, init/xor `0xFFFFFFFF`) protects
+meta headers and heap pages. Corrupt bytes should fail validation on read.
+
+### Page types
+
+| Value | Name | Phase |
+| --- | --- | --- |
+| 1 | Meta | 4 |
+| 2 | Heap | 4 |
+| 3 | Free (logical; free pages are identified via the free list) | 4 |
+
+Index page encodings arrive with B+ trees (Phase 7). WAL records arrive in Phase 10.
+
+## Phase status
+
+Phase 4 implements pages + file manager. SQL still uses the in-memory catalog;
+Phase 5 will store heap tuples through this format.
