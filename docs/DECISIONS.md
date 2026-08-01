@@ -83,3 +83,10 @@
 - **Context:** Need `BEGIN`/`COMMIT`/`ROLLBACK` and concurrency teaching without crash recovery yet.
 - **Decision:** One open transaction per `Database`, table-level Shared/Exclusive locks, catalog snapshot + buffer-pool dirty retention for rollback, sync only on commit/autocommit success. Defer WAL to Phase 10.
 - **Consequences:** Correct rollback for process-local failures; no crash safety; dirty pages stay pinned in the pool until commit.
+
+## ADR-0013: Commit-time full-page WAL
+
+- **Status:** Accepted (Phase 10)
+- **Context:** Need crash recovery without inventing undo logging or page LSNs yet; Phase 9 already keeps dirty pages resident until commit.
+- **Decision:** Append-only `{db}.wal` with CRC-framed `PageImage` + `Commit` records; log dirty pages then `fsync` WAL before data flush; redo committed images on open; store checkpoint LSN in meta page tail (offset 32); truncate WAL after checkpoint. Keep snapshot rollback for live `ROLLBACK`.
+- **Consequences:** Simple teaching model and crash tests; WAL can be large for wide dirty sets; no undo/CLR or fuzzy checkpoints.

@@ -57,13 +57,13 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Logical/physical plans, iterator execution, `EXPLAIN`
 - [x] IndexLookup / IndexRange access paths for simple predicates
 
-## Phase 9 — Transactions and locking (current)
+## Phase 9 — Transactions and locking
 
 - [x] Begin/commit/rollback, table-level locks
 
-## Phase 10 — WAL and recovery
+## Phase 10 — WAL and recovery (current)
 
-- Log-before-data, commit flush, crash simulations
+- [x] Log-before-data, commit flush, crash simulations
 
 ## Phase 11 — Advanced queries
 

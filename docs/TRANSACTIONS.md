@@ -1,8 +1,8 @@
 # Transactions
 
-Phase 9 implements explicit transactions and table-level locking. Write-ahead
-logging and crash recovery arrive in Phase 10 — **do not claim full ACID** until
-those exist and are tested.
+Phase 9 implements explicit transactions and table-level locking. Phase 10 adds
+write-ahead logging and redo recovery. Full ACID across crashes is supported for
+committed transactions that reach the WAL sync point.
 
 ## SQL
 
@@ -15,7 +15,7 @@ ROLLBACK;              -- or ROLLBACK TRANSACTION
 ```
 
 Statements outside an explicit transaction run in **autocommit**: each statement
-is its own transaction (sync on success, rollback on failure).
+is its own transaction (WAL commit on success, rollback on failure).
 
 ## Locking
 
@@ -33,23 +33,22 @@ with another transaction id return `Error::Transaction`.
 The embedded API is single-connection today; the lock manager still enforces
 conflicts so multi-connection wiring can reuse it later.
 
-## Rollback model (pre-WAL)
+## Durability (Phase 10)
 
-On `BEGIN` (or autocommit start):
+On `COMMIT` / autocommit success:
 
-1. `BufferPool::sync` so disk matches memory
-2. Snapshot the in-memory `Catalog`
-3. Activate pool transaction protection (dirty frames are not flushed on eviction;
-   newly allocated page ids are tracked)
-
-On `COMMIT`: flush dirty frames, `fsync`, drop the snapshot, release locks.
+1. Log dirty page images + `COMMIT` to `{db}.wal`
+2. `fsync` the WAL (commit point)
+3. Flush data pages and update the checkpoint LSN
+4. Truncate the WAL
 
 On `ROLLBACK` (or statement failure): restore the catalog snapshot, reload dirty
-pages from disk, free pages allocated in the transaction, release locks.
+pages from disk, free pages allocated in the transaction, release locks. No WAL
+records are written for rolled-back work (images are logged only at commit).
 
 ## Limitations
 
-- No WAL / no crash safety across process death mid-transaction
 - Dirty pages must remain resident until commit (small pools can exhaust)
 - One open transaction per `Database` handle
 - Statement errors abort the whole open transaction
+- Redo uses full page images (simple, not space-optimal)

@@ -48,6 +48,7 @@ flowchart BT
   query --> common
   query --> txn
   txn --> common
+  txn --> storage
   db --> common
   db --> sql
   db --> storage
@@ -78,4 +79,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–9 are live: SQL, persistence, buffer pool, B+ trees, query planning with `EXPLAIN`, and transactions with table-level locks. Phase 10 adds WAL/recovery. See [ROADMAP.md](ROADMAP.md).
+Phases 1–10 are live: SQL, persistence, buffer pool, B+ trees, query planning with `EXPLAIN`, transactions with table-level locks, and WAL redo recovery. Phase 11 adds advanced queries. See [ROADMAP.md](ROADMAP.md).

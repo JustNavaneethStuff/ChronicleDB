@@ -1,7 +1,7 @@
 //! Public library API for ChronicleDB.
 //!
-//! Phase 9 adds `BEGIN` / `COMMIT` / `ROLLBACK` and table-level locks on top of
-//! the buffer pool persistence path from earlier phases.
+//! Phase 10 adds write-ahead logging and redo recovery on open, on top of
+//! Phase 9 transactions and table-level locks.
 
 #![forbid(unsafe_code)]
 
@@ -11,7 +11,7 @@ use chronicle_catalog::{load_catalog, Catalog};
 use chronicle_query::{execute_statement, ExecResult};
 use chronicle_sql::{parse_sql, Statement};
 use chronicle_storage::{BufferPool, FileManager};
-use chronicle_transaction::TransactionManager;
+use chronicle_transaction::{recover, wal_path_for, TransactionManager, Wal};
 use tracing::{debug, info};
 
 pub use chronicle_common::{
@@ -92,6 +92,9 @@ pub struct Database {
     txns: TransactionManager,
     /// Catalog clone taken at the start of the open transaction (for rollback).
     catalog_snapshot: Option<Catalog>,
+    wal: Wal,
+    /// When true, commits stop after WAL sync (crash simulation for tests).
+    crash_after_wal: bool,
 }
 
 impl Database {
@@ -143,6 +146,17 @@ impl Database {
             FileManager::create(&path, config.page_size)?
         };
 
+        let mut file = file;
+        let mut wal = Wal::open_or_create(wal_path_for(&path))?;
+        let stats = recover(&mut file, &mut wal)?;
+        if stats.committed_txns > 0 {
+            info!(
+                committed_txns = stats.committed_txns,
+                pages_redone = stats.pages_redone,
+                "WAL recovery applied committed records"
+            );
+        }
+
         let mut pool = BufferPool::new(file, config.buffer_pool_capacity)?;
         let catalog = load_catalog(&mut pool)?;
         Ok(Self {
@@ -152,7 +166,14 @@ impl Database {
             catalog,
             txns: TransactionManager::new(),
             catalog_snapshot: None,
+            wal,
+            crash_after_wal: false,
         })
+    }
+
+    /// Test hook: when enabled, the next commit(s) sync the WAL then skip data flush.
+    pub fn set_crash_after_wal_for_test(&mut self, enabled: bool) {
+        self.crash_after_wal = enabled;
     }
 
     /// Returns the configured database path.
@@ -206,6 +227,8 @@ impl Database {
                 &mut self.catalog,
                 &mut self.txns,
                 &mut self.catalog_snapshot,
+                &mut self.wal,
+                self.crash_after_wal,
                 statement,
             )?;
         }
@@ -229,6 +252,8 @@ impl Database {
                     &mut self.catalog,
                     &mut self.txns,
                     &mut self.catalog_snapshot,
+                    &mut self.wal,
+                    self.crash_after_wal,
                     &script.statements[0],
                 )? {
                     ExecResult::Rows { columns, rows } => Ok(QueryResult { columns, rows }),
@@ -414,5 +439,26 @@ mod tests {
             result.rows,
             vec![vec![Value::Integer(1), Value::Text("a".into())]]
         );
+    }
+
+    #[test]
+    fn crash_after_wal_sync_recovers_on_reopen() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("crash.cdb");
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+                .unwrap();
+            db.execute("BEGIN;").unwrap();
+            db.execute("INSERT INTO t VALUES (1, 'recovered');")
+                .unwrap();
+            db.set_crash_after_wal_for_test(true);
+            db.execute("COMMIT;").unwrap();
+            // Drop without close(): data pages were not flushed after WAL sync.
+        }
+
+        let mut db = Database::open(&path).unwrap();
+        let result = db.query("SELECT name FROM t;").unwrap();
+        assert_eq!(result.rows, vec![vec![Value::Text("recovered".into())]]);
     }
 }

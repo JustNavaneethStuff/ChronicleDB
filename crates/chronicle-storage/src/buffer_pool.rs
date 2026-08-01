@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use chronicle_common::{Error, PageId, Result};
+use chronicle_common::{Error, Lsn, PageId, Result};
 
 use crate::file_manager::FileManager;
 use crate::slotted::SlottedPage;
@@ -408,6 +408,44 @@ impl BufferPool {
     pub fn sync(&mut self) -> Result<()> {
         self.flush_all()?;
         self.file.sync()
+    }
+
+    /// Returns full-page images for every dirty frame (WAL redo payload).
+    ///
+    /// # Errors
+    ///
+    /// Propagates page encoding errors.
+    pub fn dirty_page_images(&self) -> Result<Vec<(PageId, Vec<u8>)>> {
+        let mut out = Vec::new();
+        for frame in &self.frames {
+            if !frame.dirty {
+                continue;
+            }
+            let page_id = frame
+                .page_id
+                .ok_or_else(|| Error::Storage("dirty frame is missing a page id".to_owned()))?;
+            let page = frame
+                .page
+                .as_ref()
+                .ok_or_else(|| Error::Storage(format!("dirty page {} has no body", page_id.0)))?;
+            out.push((page_id, page.clone().into_bytes()?));
+        }
+        Ok(out)
+    }
+
+    /// Returns the durable checkpoint LSN from the meta page.
+    #[must_use]
+    pub fn checkpoint_lsn(&self) -> Lsn {
+        self.file.checkpoint_lsn()
+    }
+
+    /// Persists a checkpoint LSN after WAL-backed data sync.
+    ///
+    /// # Errors
+    ///
+    /// Propagates meta write errors.
+    pub fn set_checkpoint_lsn(&mut self, lsn: Lsn) -> Result<()> {
+        self.file.set_checkpoint_lsn(lsn)
     }
 
     fn flush_frame(&mut self, frame_id: FrameId) -> Result<()> {
