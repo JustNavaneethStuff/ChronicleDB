@@ -63,6 +63,16 @@ Phase 1 keeps intermediate crates as skeletons depending only on `chronicle-comm
 
 External users depend on `chronicle-db` (and optionally the `chronicle` binary). Internal crates are implementation details even if they are path dependencies within the workspace.
 
-## Phase 1 status
+## SQL frontend (Phase 2)
 
-Only scaffolding, shared types, the `Database` handle, and the CLI argument parser are live. See [ROADMAP.md](ROADMAP.md).
+`chronicle-sql` owns lexing, parsing, and the AST:
+
+1. `tokenize(source) -> Vec<Token>`
+2. `parse(source) -> Script` (statements + expressions)
+3. Catalog-aware semantic analysis remains future work
+
+`chronicle-db` calls `parse_sql` inside `execute` / `query` so callers see syntax errors before the still-unimplemented executor.
+
+## Phase status
+
+Phase 1 scaffolding and Phase 2 SQL parsing are live. Execution begins in Phase 3. See [ROADMAP.md](ROADMAP.md).

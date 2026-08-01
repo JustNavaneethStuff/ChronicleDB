@@ -27,3 +27,10 @@
 - **Context:** Need deterministic `Value` equality before expression evaluation exists.
 - **Decision:** `NULL` never equals any value (including `NULL`). Floats compare via `to_bits()`.
 - **Consequences:** Matches three-valued SQL intuition for NULL equality; float `-0.0` ≠ `0.0` until SQL numeric rules are introduced deliberately.
+
+## ADR-0005: Hand-written lexer and Pratt parser
+
+- **Status:** Accepted (Phase 2)
+- **Context:** Portfolio clarity matters more than generator convenience; expression precedence is non-trivial.
+- **Decision:** Implement a hand-written lexer and recursive-descent statement parser with a Pratt parser for expressions. Keep parsing free of catalog lookups.
+- **Consequences:** More code to maintain, but architecture and error spans stay explicit. Semantic analysis can evolve independently in Phase 3+.

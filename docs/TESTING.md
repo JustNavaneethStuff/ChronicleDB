@@ -1,10 +1,11 @@
 # Testing
 
-## Phase 1
+## Phase 1–2
 
 - Unit tests for identifiers, `Value` equality/compatibility, and errors in `chronicle-common`
-- Unit tests for `Database::open` / `close` and `NotImplemented` paths in `chronicle-db`
-- Smoke tests in skeleton crates
+- Lexer token tests (keywords, strings, comments, errors)
+- Parser AST tests (`CREATE TABLE`, `INSERT`, `SELECT`, precedence, `IS NULL`)
+- `Database::execute` / `query` parse-then-`NotImplemented` and parse-error paths
 - Helpers in `chronicle-test-support` using `tempfile`
 
 ## Commands
