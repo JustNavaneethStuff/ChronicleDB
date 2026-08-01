@@ -8,17 +8,17 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 2)
+## Feature status (Phase 3)
 
 | Area | Status |
 | --- | --- |
 | Cargo workspace and crate boundaries | Done |
 | Shared IDs, `Value`, typed errors | Done |
-| Public `Database` API skeleton | Done |
-| CLI with `--help` / `--version` | Done |
+| Public `Database` API | Done |
+| Interactive CLI REPL | Done |
 | CI (fmt, Clippy, tests, release) | Done |
-| SQL lexer / parser (`CREATE TABLE`, `INSERT`, `SELECT`) | Done |
-| In-memory execution | Phase 3 |
+| SQL lexer / parser | Done |
+| In-memory `CREATE` / `INSERT` / `SELECT` | Done |
 | Persistent storage | Phase 4+ |
 | Indexes, planner, WAL, recovery | Later phases |
 
@@ -35,7 +35,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 2 parses SQL in `execute` / `query` and returns `Error::Sql` on syntax errors. Successful parses still return `Error::NotImplemented` until execution lands in Phase 3.
+Phase 3 executes `CREATE TABLE`, `INSERT`, and `SELECT` in memory. Data is not persisted across process restarts yet.
 
 ## Architecture
 
@@ -109,18 +109,33 @@ cargo install --path crates/chronicle-cli
 ```bash
 chronicle --help
 chronicle ./data/example.db
-chronicle --page-size 4096 ./data/example.db
 ```
 
-Library (Phase 1 skeleton):
+Interactive shell:
+
+```text
+chronicle> CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+ok (0 row(s) affected)
+chronicle> INSERT INTO users VALUES (1, 'Asha');
+ok (1 row(s) affected)
+chronicle> SELECT * FROM users;
+id | name
+---+-----
+1  | Asha
+1 row(s)
+```
+
+Library:
 
 ```rust
 use chronicle_db::Database;
 
 fn main() -> chronicle_db::Result<()> {
-    let db = Database::open("./data/example.db")?;
-    // SQL execution arrives in later phases.
-    let _ = db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY);");
+    let mut db = Database::open("./data/example.db")?;
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")?;
+    db.execute("INSERT INTO users VALUES (1, 'Asha');")?;
+    let result = db.query("SELECT name FROM users;")?;
+    println!("{} row(s)", result.len());
     db.close()?;
     Ok(())
 }
@@ -145,16 +160,15 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 ## Known limitations
 
-- SQL is parsed but not executed yet.
-- No persistence, indexes, transactions, or WAL yet.
-- `Database::open` records a path only; it does not create files.
-- Interactive shell is a status stub, not a REPL.
-- No semantic analysis (unknown tables/columns are not diagnosed at parse time).
+- Data is in-memory only; closing the process loses tables/rows.
+- No indexes, transactions, WAL, or crash recovery yet.
+- No `UPDATE` / `DELETE` / joins / aggregates yet.
+- `Database::open` does not create or load on-disk files yet.
 - Not crash-safe; not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 3 — in-memory execution prototype**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 4 — page and file storage**.
 
 ## License
 

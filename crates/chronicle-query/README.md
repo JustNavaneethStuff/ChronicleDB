@@ -1,3 +1,3 @@
 # chronicle-query
 
-Logical plans, physical plans, optimizer, and execution for ChronicleDB.
+In-memory SQL execution for ChronicleDB (Phase 3). Full planning and optimization arrive later.

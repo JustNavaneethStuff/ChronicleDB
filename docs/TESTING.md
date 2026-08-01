@@ -1,11 +1,12 @@
 # Testing
 
-## Phase 1–2
+## Phase 1–3
 
 - Unit tests for identifiers, `Value` equality/compatibility, and errors in `chronicle-common`
-- Lexer token tests (keywords, strings, comments, errors)
-- Parser AST tests (`CREATE TABLE`, `INSERT`, `SELECT`, precedence, `IS NULL`)
-- `Database::execute` / `query` parse-then-`NotImplemented` and parse-error paths
+- Lexer/parser tests in `chronicle-sql`
+- Catalog create/lookup and constraint tests
+- Expression evaluation and end-to-end executor tests
+- `Database` integration: create → insert → filtered/ordered select
 - Helpers in `chronicle-test-support` using `tempfile`
 
 ## Commands

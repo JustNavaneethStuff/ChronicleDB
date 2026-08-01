@@ -1,3 +1,3 @@
 # chronicle-catalog
 
-Schemas, tables, columns, and index metadata for ChronicleDB.
+Schemas, tables, columns, and in-memory heap row storage for ChronicleDB.

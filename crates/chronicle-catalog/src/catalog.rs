@@ -1,0 +1,154 @@
+//! In-memory database catalog.
+
+use std::collections::HashMap;
+
+use chronicle_common::{ColumnId, Error, Result, TableId};
+
+use crate::column::Column;
+use crate::name::{lookup_key, names_eq};
+use crate::table::Table;
+
+/// In-memory catalog of tables.
+///
+/// Phase 3 keeps everything in process memory. Persistence arrives in Phase 5.
+#[derive(Debug, Default)]
+pub struct Catalog {
+    next_table_id: u64,
+    next_column_id: u64,
+    /// Lookup from lowercase table name to index in [`Catalog::tables`].
+    by_name: HashMap<String, usize>,
+    /// Tables in creation order.
+    tables: Vec<Table>,
+}
+
+impl Catalog {
+    /// Creates an empty catalog.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns table names in creation order (case-preserved).
+    #[must_use]
+    pub fn table_names(&self) -> Vec<String> {
+        self.tables.iter().map(|t| t.name.clone()).collect()
+    }
+
+    /// Returns true when a table with this name exists.
+    #[must_use]
+    pub fn has_table(&self, name: &str) -> bool {
+        self.by_name.contains_key(&lookup_key(name))
+    }
+
+    /// Borrows a table by name.
+    #[must_use]
+    pub fn table(&self, name: &str) -> Option<&Table> {
+        self.by_name
+            .get(&lookup_key(name))
+            .map(|&idx| &self.tables[idx])
+    }
+
+    /// Mutably borrows a table by name.
+    pub fn table_mut(&mut self, name: &str) -> Option<&mut Table> {
+        let idx = *self.by_name.get(&lookup_key(name))?;
+        Some(&mut self.tables[idx])
+    }
+
+    /// Creates a new table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Catalog`] when the table or a column name is duplicated,
+    /// when no columns are provided, or when more than one primary key is declared.
+    pub fn create_table(
+        &mut self,
+        name: impl Into<String>,
+        columns: Vec<Column>,
+    ) -> Result<TableId> {
+        let name = name.into();
+        if name.is_empty() {
+            return Err(Error::Catalog("table name cannot be empty".to_owned()));
+        }
+        if columns.is_empty() {
+            return Err(Error::Catalog(format!(
+                "table `{name}` must have at least one column"
+            )));
+        }
+        if self.has_table(&name) {
+            return Err(Error::Catalog(format!("table `{name}` already exists")));
+        }
+
+        let pk_count = columns.iter().filter(|c| c.primary_key).count();
+        if pk_count > 1 {
+            return Err(Error::Catalog(format!(
+                "table `{name}` may declare at most one PRIMARY KEY column in Phase 3"
+            )));
+        }
+
+        for (i, column) in columns.iter().enumerate() {
+            for other in &columns[..i] {
+                if names_eq(&column.name, &other.name) {
+                    return Err(Error::Catalog(format!(
+                        "duplicate column `{}` in table `{name}`",
+                        column.name
+                    )));
+                }
+            }
+        }
+
+        let id = TableId(self.next_table_id);
+        self.next_table_id = self.next_table_id.saturating_add(1);
+        let table = Table::new(id, name.clone(), columns);
+        let index = self.tables.len();
+        self.by_name.insert(lookup_key(&name), index);
+        self.tables.push(table);
+        Ok(id)
+    }
+
+    /// Allocates the next column identifier.
+    pub fn alloc_column_id(&mut self) -> ColumnId {
+        let id = ColumnId(self.next_column_id);
+        self.next_column_id = self.next_column_id.saturating_add(1);
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chronicle_common::DataType;
+
+    use super::*;
+    use crate::column::Column;
+
+    #[test]
+    fn create_and_lookup_table() {
+        let mut catalog = Catalog::new();
+        let col = Column::new(
+            catalog.alloc_column_id(),
+            "id",
+            DataType::Integer,
+            true,
+            true,
+        );
+        catalog.create_table("Users", vec![col]).expect("create");
+        assert!(catalog.has_table("users"));
+        assert_eq!(catalog.table("USERS").unwrap().name, "Users");
+    }
+
+    #[test]
+    fn rejects_duplicate_table() {
+        let mut catalog = Catalog::new();
+        let col = Column::new(
+            catalog.alloc_column_id(),
+            "id",
+            DataType::Integer,
+            true,
+            true,
+        );
+        catalog
+            .create_table("t", vec![col.clone()])
+            .expect("create");
+        let err = catalog.create_table("T", vec![col]).expect_err("dup");
+        assert!(matches!(err, Error::Catalog(_)));
+    }
+}

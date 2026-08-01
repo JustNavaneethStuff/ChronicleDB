@@ -63,16 +63,18 @@ Phase 1 keeps intermediate crates as skeletons depending only on `chronicle-comm
 
 External users depend on `chronicle-db` (and optionally the `chronicle` binary). Internal crates are implementation details even if they are path dependencies within the workspace.
 
-## SQL frontend (Phase 2)
+## SQL frontend and execution
 
-`chronicle-sql` owns lexing, parsing, and the AST:
+```text
+SQL text
+  -> chronicle-sql (tokenize / parse / AST)
+  -> chronicle-query (expression eval + executor)
+  -> chronicle-catalog (schemas + in-memory rows)
+  -> chronicle-db (public façade)
+```
 
-1. `tokenize(source) -> Vec<Token>`
-2. `parse(source) -> Script` (statements + expressions)
-3. Catalog-aware semantic analysis remains future work
-
-`chronicle-db` calls `parse_sql` inside `execute` / `query` so callers see syntax errors before the still-unimplemented executor.
+`chronicle-db::Database` owns a `Catalog` and runs statements through `chronicle_query::execute_statement`.
 
 ## Phase status
 
-Phase 1 scaffolding and Phase 2 SQL parsing are live. Execution begins in Phase 3. See [ROADMAP.md](ROADMAP.md).
+Phases 1–3 are live: workspace, SQL parsing, and in-memory execution. Persistence begins in Phase 4. See [ROADMAP.md](ROADMAP.md).
