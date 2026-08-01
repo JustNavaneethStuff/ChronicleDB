@@ -251,6 +251,7 @@ fn map_exec_result(result: ExecResult) -> StatementResult {
 fn statement_kind(statement: &Statement) -> &'static str {
     match statement {
         Statement::CreateTable(_) => "CREATE TABLE",
+        Statement::CreateIndex(_) => "CREATE INDEX",
         Statement::Insert(_) => "INSERT",
         Statement::Select(_) => "SELECT",
         Statement::Update(_) => "UPDATE",

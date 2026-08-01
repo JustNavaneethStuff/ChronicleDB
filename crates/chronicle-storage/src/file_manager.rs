@@ -225,13 +225,47 @@ impl FileManager {
     ///
     /// Returns I/O or storage errors.
     pub fn allocate_heap_page(&mut self) -> Result<PageId> {
+        self.allocate_slotted_page(crate::page::PageType::Heap)
+    }
+
+    /// Allocates an index leaf page and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns I/O or storage errors.
+    pub fn allocate_index_leaf_page(&mut self) -> Result<PageId> {
+        self.allocate_slotted_page(crate::page::PageType::IndexLeaf)
+    }
+
+    /// Allocates an index internal page and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns I/O or storage errors.
+    pub fn allocate_index_internal_page(&mut self) -> Result<PageId> {
+        self.allocate_slotted_page(crate::page::PageType::IndexInternal)
+    }
+
+    fn allocate_slotted_page(&mut self, page_type: crate::page::PageType) -> Result<PageId> {
         let page_id = if self.free_head != 0 {
             let id = PageId(self.free_head);
             let mut raw = self.read_page_raw(id)?;
             let next = read_u32(&raw, 0)?;
             self.free_head = next;
-            // Reinitialize as heap.
-            let page = SlottedPage::new_heap(id, self.page_size)?;
+            let page = match page_type {
+                crate::page::PageType::Heap => SlottedPage::new_heap(id, self.page_size)?,
+                crate::page::PageType::IndexLeaf => {
+                    SlottedPage::new_index_leaf(id, self.page_size)?
+                }
+                crate::page::PageType::IndexInternal => {
+                    SlottedPage::new_index_internal(id, self.page_size)?
+                }
+                other => {
+                    return Err(Error::Storage(format!(
+                        "cannot allocate slotted page of type {other:?}"
+                    )));
+                }
+            };
             raw = page.into_bytes()?;
             self.write_page_raw(id, &raw)?;
             self.write_meta()?;
@@ -242,7 +276,20 @@ impl FileManager {
                 .page_count
                 .checked_add(1)
                 .ok_or_else(|| Error::Storage("page_count overflow".to_owned()))?;
-            let page = SlottedPage::new_heap(id, self.page_size)?;
+            let page = match page_type {
+                crate::page::PageType::Heap => SlottedPage::new_heap(id, self.page_size)?,
+                crate::page::PageType::IndexLeaf => {
+                    SlottedPage::new_index_leaf(id, self.page_size)?
+                }
+                crate::page::PageType::IndexInternal => {
+                    SlottedPage::new_index_internal(id, self.page_size)?
+                }
+                other => {
+                    return Err(Error::Storage(format!(
+                        "cannot allocate slotted page of type {other:?}"
+                    )));
+                }
+            };
             self.write_page_raw(id, &page.into_bytes()?)?;
             self.write_meta()?;
             id
@@ -273,7 +320,7 @@ impl FileManager {
         Ok(())
     }
 
-    /// Reads and validates a heap page.
+    /// Reads and validates a slotted heap or index page.
     ///
     /// # Errors
     ///
@@ -288,7 +335,7 @@ impl FileManager {
         SlottedPage::from_bytes(&raw)
     }
 
-    /// Writes a heap page to disk.
+    /// Writes a slotted heap or index page to disk.
     ///
     /// # Errors
     ///
@@ -297,7 +344,7 @@ impl FileManager {
         let page_id = page.page_id()?;
         if page_id == META_PAGE_ID {
             return Err(Error::Storage(
-                "cannot write heap data to meta page".to_owned(),
+                "cannot write slotted data to meta page".to_owned(),
             ));
         }
         if page_id_raw(page_id) >= self.page_count {

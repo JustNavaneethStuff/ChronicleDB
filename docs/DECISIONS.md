@@ -62,3 +62,10 @@
 - **Context:** Every heap read/write was hitting the file manager; teaching pin/unpin and replacement needs an explicit frame table.
 - **Decision:** Put a fixed-capacity buffer pool in front of `FileManager` with pin/unpin, dirty bits, LRU eviction of unpinned frames, and hit/miss/eviction/flush metrics. Catalog and heap ops pin pages; `sync` flushes dirty frames then `fsync`s.
 - **Consequences:** Repeated scans hit cached pages; tiny pools can exhaust when every frame is pinned; meta page still bypasses the pool.
+
+## ADR-0010: Slotted B+ tree index pages
+
+- **Status:** Accepted (Phase 7)
+- **Context:** Need persistent unique indexes with splits and range scans without inventing a second page allocator.
+- **Decision:** Store B+ tree nodes as slotted pages (`IndexLeaf` / `IndexInternal`), rebuild sorted entries on mutation, auto-create a unique index for `PRIMARY KEY`, and support `CREATE [UNIQUE] INDEX`. Catalog version 2 persists index metadata and roots.
+- **Consequences:** Simple page reuse via the buffer pool; rebuild-on-write is clear for teaching but not the densest packing; no leaf merges yet on delete.

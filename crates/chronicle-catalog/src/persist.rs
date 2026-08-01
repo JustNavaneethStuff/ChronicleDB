@@ -1,14 +1,15 @@
 //! Persist and reload catalog metadata through the buffer pool.
 
-use chronicle_common::{ColumnId, DataType, Error, PageId, Result, TableId};
+use chronicle_common::{ColumnId, DataType, Error, IndexId, PageId, Result, TableId};
 use chronicle_storage::{BufferPool, SlottedPage};
 
 use crate::catalog::Catalog;
 use crate::column::Column;
+use crate::index_meta::TableIndex;
 use crate::table::Table;
 
 const CATALOG_MAGIC: &[u8; 4] = b"CATS";
-const CATALOG_VERSION: u16 = 1;
+const CATALOG_VERSION: u16 = 2;
 
 /// Loads the catalog from the database file.
 ///
@@ -71,6 +72,7 @@ fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>> {
     out.extend_from_slice(&CATALOG_VERSION.to_le_bytes());
     out.extend_from_slice(&catalog.next_table_id_value().to_le_bytes());
     out.extend_from_slice(&catalog.next_column_id_value().to_le_bytes());
+    out.extend_from_slice(&catalog.next_index_id_value().to_le_bytes());
     let tables = catalog.tables_slice();
     let count = u32::try_from(tables.len())
         .map_err(|_| Error::Catalog("too many tables to persist".to_owned()))?;
@@ -100,6 +102,18 @@ fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>> {
         for page_id in &table.heap_pages {
             out.extend_from_slice(&page_id.0.to_le_bytes());
         }
+        let index_count = u16::try_from(table.indexes.len())
+            .map_err(|_| Error::Catalog("too many indexes to persist".to_owned()))?;
+        out.extend_from_slice(&index_count.to_le_bytes());
+        for index in &table.indexes {
+            out.extend_from_slice(&index.id.0.to_le_bytes());
+            write_string(&mut out, &index.name)?;
+            let col_idx = u16::try_from(index.column_index)
+                .map_err(|_| Error::Catalog("index column index too large".to_owned()))?;
+            out.extend_from_slice(&col_idx.to_le_bytes());
+            out.push(u8::from(index.unique));
+            out.extend_from_slice(&index.root.0.to_le_bytes());
+        }
     }
     Ok(out)
 }
@@ -111,13 +125,18 @@ fn decode_catalog(bytes: &[u8]) -> Result<Catalog> {
         return Err(Error::Catalog("invalid catalog magic".to_owned()));
     }
     let version = u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?);
-    if version != CATALOG_VERSION {
+    if version != 1 && version != 2 {
         return Err(Error::Catalog(format!(
             "unsupported catalog version {version}"
         )));
     }
     let next_table_id = u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?);
     let next_column_id = u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?);
+    let next_index_id = if version >= 2 {
+        u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?)
+    } else {
+        0
+    };
     let table_count = usize::try_from(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?))
         .map_err(|_| Error::Catalog("table count does not fit usize".to_owned()))?;
 
@@ -147,15 +166,36 @@ fn decode_catalog(bytes: &[u8]) -> Result<Catalog> {
             let page = PageId(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?));
             heap_pages.push(page);
         }
+        let mut indexes = Vec::new();
+        if version >= 2 {
+            let index_count = usize::from(u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?));
+            indexes.reserve(index_count);
+            for _ in 0..index_count {
+                let id = IndexId(u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?));
+                let index_name = read_string(bytes, &mut offset)?;
+                let column_index =
+                    usize::from(u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?));
+                let unique = read_u8(bytes, &mut offset)? != 0;
+                let root = PageId(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?));
+                indexes.push(TableIndex {
+                    id,
+                    name: index_name,
+                    column_index,
+                    unique,
+                    root,
+                });
+            }
+        }
         catalog.restore_table(Table {
             id: table_id,
             name,
             columns,
             heap_pages,
+            indexes,
             primary_key: None, // filled by restore_table
         })?;
     }
-    catalog.set_id_counters(next_table_id, next_column_id);
+    catalog.set_id_counters(next_table_id, next_column_id, next_index_id);
     Ok(catalog)
 }
 

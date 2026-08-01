@@ -116,9 +116,15 @@ meta headers and heap pages. Corrupt bytes should fail validation on read.
 | 1 | Meta | 4 |
 | 2 | Heap | 4 |
 | 3 | Free (logical; free pages are identified via the free list) | 4 |
+| 4 | Index leaf (slotted B+ tree leaf) | 7 |
+| 5 | Index internal (slotted B+ tree internal) | 7 |
 
-Index page encodings arrive with B+ trees (Phase 7). WAL records arrive in Phase 10.
+Index leaf/internal pages reuse the slotted layout. Slot 0 holds node metadata
+(`next_leaf` or `rightmost` child). Remaining slots store sorted key entries
+(leaf: key + `RecordId`; internal: separator key + child `PageId`).
+
+WAL records arrive in Phase 10.
 
 ## Phase status
 
-Phase 4 implemented pages + file manager. Phase 5 persists catalog metadata and heap tuples. Phase 6 caches heap pages in a fixed-capacity buffer pool (pin/unpin, dirty bits, LRU). WAL arrives later. See [ROADMAP.md](ROADMAP.md).
+Phases 4–7 cover pages, persistent heaps, the buffer pool, and B+ tree indexes. See [ROADMAP.md](ROADMAP.md).

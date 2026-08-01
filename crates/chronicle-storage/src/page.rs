@@ -27,6 +27,10 @@ pub enum PageType {
     Heap = 2,
     /// Page on the free list.
     Free = 3,
+    /// B+ tree leaf page (slotted entries).
+    IndexLeaf = 4,
+    /// B+ tree internal page (slotted entries).
+    IndexInternal = 5,
 }
 
 impl PageType {
@@ -40,8 +44,16 @@ impl PageType {
             1 => Ok(Self::Meta),
             2 => Ok(Self::Heap),
             3 => Ok(Self::Free),
+            4 => Ok(Self::IndexLeaf),
+            5 => Ok(Self::IndexInternal),
             other => Err(Error::Storage(format!("unknown page type {other}"))),
         }
+    }
+
+    /// Returns true for heap or index pages that use the slotted layout.
+    #[must_use]
+    pub const fn is_slotted(self) -> bool {
+        matches!(self, Self::Heap | Self::IndexLeaf | Self::IndexInternal)
     }
 }
 

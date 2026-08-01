@@ -41,10 +41,37 @@ impl SlottedPage {
     ///
     /// Returns [`Error::Storage`] when `page_size` is invalid.
     pub fn new_heap(page_id: PageId, page_size: usize) -> Result<Self> {
+        Self::new_slotted(page_id, page_size, PageType::Heap)
+    }
+
+    /// Creates an empty index leaf page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when `page_size` is invalid.
+    pub fn new_index_leaf(page_id: PageId, page_size: usize) -> Result<Self> {
+        Self::new_slotted(page_id, page_size, PageType::IndexLeaf)
+    }
+
+    /// Creates an empty index internal page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Storage`] when `page_size` is invalid.
+    pub fn new_index_internal(page_id: PageId, page_size: usize) -> Result<Self> {
+        Self::new_slotted(page_id, page_size, PageType::IndexInternal)
+    }
+
+    fn new_slotted(page_id: PageId, page_size: usize, page_type: PageType) -> Result<Self> {
         validate_page_size(page_size)?;
+        if !page_type.is_slotted() {
+            return Err(Error::Storage(format!(
+                "page type {page_type:?} is not a slotted page"
+            )));
+        }
         let mut data = vec![0_u8; page_size];
         write_u32(&mut data, OFFSET_PAGE_ID, page_id_raw(page_id))?;
-        data[OFFSET_PAGE_TYPE] = PageType::Heap as u8;
+        data[OFFSET_PAGE_TYPE] = page_type as u8;
         data[OFFSET_FLAGS] = 0;
         write_u16(&mut data, OFFSET_SLOT_COUNT, 0)?;
         write_u16(&mut data, OFFSET_LOWER, usize_as_u16(PAGE_HEADER_LEN)?)?;
@@ -117,7 +144,7 @@ impl SlottedPage {
     ///
     /// Returns [`Error::Storage`] when the page lacks space or is not a heap page.
     pub fn insert(&mut self, record: &[u8]) -> Result<SlotId> {
-        self.ensure_heap()?;
+        self.ensure_slotted()?;
         if record.len() > u16::MAX as usize {
             return Err(Error::Storage("record length exceeds u16::MAX".to_owned()));
         }
@@ -158,7 +185,7 @@ impl SlottedPage {
     ///
     /// Returns [`Error::Storage`] for missing, deleted, or corrupt slots.
     pub fn get(&self, slot: SlotId) -> Result<&[u8]> {
-        self.ensure_heap()?;
+        self.ensure_slotted()?;
         let (offset, length) = self.slot_entry(slot)?;
         if length == 0 {
             return Err(Error::Storage(format!("slot {} is deleted", slot.0)));
@@ -178,7 +205,7 @@ impl SlottedPage {
     ///
     /// Returns [`Error::Storage`] when the slot is invalid or already deleted.
     pub fn delete(&mut self, slot: SlotId) -> Result<()> {
-        self.ensure_heap()?;
+        self.ensure_slotted()?;
         let (offset, length) = self.slot_entry(slot)?;
         if length == 0 {
             return Err(Error::Storage(format!(
@@ -199,7 +226,7 @@ impl SlottedPage {
     ///
     /// Returns [`Error::Storage`] when space is insufficient or the slot is deleted.
     pub fn update(&mut self, slot: SlotId, record: &[u8]) -> Result<()> {
-        self.ensure_heap()?;
+        self.ensure_slotted()?;
         if record.len() > u16::MAX as usize {
             return Err(Error::Storage("record length exceeds u16::MAX".to_owned()));
         }
@@ -243,7 +270,7 @@ impl SlottedPage {
     ///
     /// Returns [`Error::Storage`] on overflow or validation failure.
     pub fn compact(&mut self) -> Result<()> {
-        self.ensure_heap()?;
+        self.ensure_slotted()?;
         let page_size = self.data.len();
         let count = self.slot_count()?;
         let mut records: Vec<(SlotId, Vec<u8>)> = Vec::new();
@@ -287,9 +314,9 @@ impl SlottedPage {
     pub fn validate(&self) -> Result<()> {
         validate_page_size(self.data.len())?;
         let page_type = self.page_type()?;
-        if page_type != PageType::Heap {
+        if !page_type.is_slotted() {
             return Err(Error::Storage(format!(
-                "expected heap page, found {page_type:?}"
+                "expected slotted page, found {page_type:?}"
             )));
         }
 
@@ -343,9 +370,11 @@ impl SlottedPage {
         Ok(())
     }
 
-    fn ensure_heap(&self) -> Result<()> {
-        if self.page_type()? != PageType::Heap {
-            return Err(Error::Storage("operation requires a heap page".to_owned()));
+    fn ensure_slotted(&self) -> Result<()> {
+        if !self.page_type()?.is_slotted() {
+            return Err(Error::Storage(
+                "operation requires a slotted heap or index page".to_owned(),
+            ));
         }
         Ok(())
     }

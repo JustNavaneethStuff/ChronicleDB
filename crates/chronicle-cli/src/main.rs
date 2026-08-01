@@ -150,7 +150,7 @@ fn handle_meta(database: &Database, command: &str, out: &mut impl Write) -> io::
             writeln!(out, "  .quit              Exit the shell")?;
             writeln!(out, "SQL:")?;
             writeln!(out, "  CREATE/INSERT/SELECT/UPDATE/DELETE (end with `;`)")?;
-            writeln!(out, "Note: Phase 6 caches heap pages in a buffer pool.")?;
+            writeln!(out, "Note: Phase 7 maintains B+ tree indexes for PK and CREATE INDEX.")?;
             Ok(true)
         }
         ".tables" => {
@@ -186,7 +186,20 @@ fn handle_meta(database: &Database, command: &str, out: &mut impl Write) -> io::
             Ok(true)
         }
         ".indexes" => {
-            writeln!(out, "(no indexes in Phase 3)")?;
+            let mut any = false;
+            for table_name in database.table_names() {
+                if let Some(schema) = database.table_schema(&table_name) {
+                    for line in schema.lines() {
+                        if line.contains("INDEX ") {
+                            writeln!(out, "{table_name}:{}", line.trim())?;
+                            any = true;
+                        }
+                    }
+                }
+            }
+            if !any {
+                writeln!(out, "(no indexes)")?;
+            }
             Ok(true)
         }
         other => {
