@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         }
     };
 
-    println!("ChronicleDB v{} (in-memory)", env!("CARGO_PKG_VERSION"));
+    println!("ChronicleDB v{} (persistent)", env!("CARGO_PKG_VERSION"));
     println!("database: {}", database.path().display());
     println!("Type .help for meta-commands. End SQL with `;`.");
     println!();
@@ -143,8 +143,8 @@ fn handle_meta(database: &Database, command: &str, out: &mut impl Write) -> io::
             writeln!(out, "  .schema [table]    Show table schema")?;
             writeln!(out, "  .quit              Exit the shell")?;
             writeln!(out, "SQL:")?;
-            writeln!(out, "  CREATE TABLE / INSERT / SELECT (end with `;`)")?;
-            writeln!(out, "Note: data is in-memory only in Phase 3.")?;
+            writeln!(out, "  CREATE/INSERT/SELECT/UPDATE/DELETE (end with `;`)")?;
+            writeln!(out, "Note: Phase 5 persists tables to the database file.")?;
             Ok(true)
         }
         ".tables" => {

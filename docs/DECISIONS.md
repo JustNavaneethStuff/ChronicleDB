@@ -48,3 +48,10 @@
 - **Context:** Portfolio clarity and deterministic on-disk layouts matter more than serializer convenience.
 - **Decision:** Use fixed little-endian page/file headers, slotted heap pages, stable `RecordId`s with tombstone slots, and CRC-32 checks. Document every offset in `docs/STORAGE_FORMAT.md`.
 - **Consequences:** More encoding code to maintain; corruption is detectable; SQL still uses in-memory tables until Phase 5 wires heap persistence.
+
+## ADR-0008: Catalog blob + heap page lists
+
+- **Status:** Accepted (Phase 5)
+- **Context:** Need durable schemas and rows without a full system-catalog heap manager yet.
+- **Decision:** Store catalog metadata as one record on a dedicated heap page referenced from the meta header; each user table tracks an ordered list of heap page ids. Encode rows with an explicit tag/length codec.
+- **Consequences:** Simple reopen path; catalog size is limited to one page for now; page chains grow per table as inserts fill pages.

@@ -28,16 +28,18 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Interactive CLI REPL (`.help`, `.tables`, `.schema`, `.quit`)
 - [x] End-to-end SQL before disk complexity
 
-## Phase 4 — Page and file storage (current)
+## Phase 4 — Page and file storage
 
 - [x] File format, slotted pages, file manager
 - [x] Persist and reopen pages; corruption tests
 - [x] Storage format documentation matching the implementation
 
-## Phase 5 — Persistent catalog and heap tables
+## Phase 5 — Persistent catalog and heap tables (current)
 
-- Row encoding, heap scans, update/delete
-- Reopen and query persisted data
+- [x] Row encoding / decoding
+- [x] Persistent catalog + heap page lists
+- [x] Reopen and query persisted data
+- [x] SQL `UPDATE` / `DELETE`
 
 ## Phase 6 — Buffer pool
 

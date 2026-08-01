@@ -1,0 +1,212 @@
+//! Persist and reload catalog metadata through the file manager.
+
+use chronicle_common::{ColumnId, DataType, Error, PageId, Result, TableId};
+use chronicle_storage::{FileManager, SlottedPage};
+
+use crate::catalog::Catalog;
+use crate::column::Column;
+use crate::table::Table;
+
+const CATALOG_MAGIC: &[u8; 4] = b"CATS";
+const CATALOG_VERSION: u16 = 1;
+
+/// Loads the catalog from the database file.
+///
+/// # Errors
+///
+/// Returns storage or catalog decode errors.
+pub fn load_catalog(file: &mut FileManager) -> Result<Catalog> {
+    let Some(root) = file.catalog_root() else {
+        return Ok(Catalog::new());
+    };
+    let page = file.read_heap_page(root)?;
+    // Catalog is stored as a single record in slot 0.
+    let bytes = page
+        .get(chronicle_common::SlotId(0))
+        .map_err(|_| Error::Catalog("catalog page is missing the catalog record".to_owned()))?;
+    decode_catalog(bytes)
+}
+
+/// Saves the catalog to disk, allocating a catalog page when needed.
+///
+/// # Errors
+///
+/// Returns storage errors when the catalog does not fit on one page or I/O fails.
+pub fn save_catalog(file: &mut FileManager, catalog: &Catalog) -> Result<()> {
+    let bytes = encode_catalog(catalog)?;
+    let root = if let Some(root) = file.catalog_root() {
+        root
+    } else {
+        let root = file.allocate_heap_page()?;
+        file.set_catalog_root(Some(root))?;
+        root
+    };
+
+    let mut page = SlottedPage::new_heap(root, file.page_size())?;
+    page.insert(&bytes).map_err(|err| {
+        if err.to_string().contains("insufficient space") {
+            Error::Catalog(
+                "catalog metadata exceeds a single page; split catalogs are not supported yet"
+                    .to_owned(),
+            )
+        } else {
+            err
+        }
+    })?;
+    file.write_heap_page(&page)?;
+    Ok(())
+}
+
+fn encode_catalog(catalog: &Catalog) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.extend_from_slice(CATALOG_MAGIC);
+    out.extend_from_slice(&CATALOG_VERSION.to_le_bytes());
+    out.extend_from_slice(&catalog.next_table_id_value().to_le_bytes());
+    out.extend_from_slice(&catalog.next_column_id_value().to_le_bytes());
+    let tables = catalog.tables_slice();
+    let count = u32::try_from(tables.len())
+        .map_err(|_| Error::Catalog("too many tables to persist".to_owned()))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for table in tables {
+        out.extend_from_slice(&table.id.0.to_le_bytes());
+        write_string(&mut out, &table.name)?;
+        let col_count = u16::try_from(table.columns.len())
+            .map_err(|_| Error::Catalog("too many columns to persist".to_owned()))?;
+        out.extend_from_slice(&col_count.to_le_bytes());
+        for column in &table.columns {
+            out.extend_from_slice(&column.id.0.to_le_bytes());
+            write_string(&mut out, &column.name)?;
+            out.push(data_type_tag(column.data_type));
+            let mut flags = 0_u8;
+            if column.not_null {
+                flags |= 1;
+            }
+            if column.primary_key {
+                flags |= 2;
+            }
+            out.push(flags);
+        }
+        let page_count = u32::try_from(table.heap_pages.len())
+            .map_err(|_| Error::Catalog("too many heap pages to persist".to_owned()))?;
+        out.extend_from_slice(&page_count.to_le_bytes());
+        for page_id in &table.heap_pages {
+            out.extend_from_slice(&page_id.0.to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+fn decode_catalog(bytes: &[u8]) -> Result<Catalog> {
+    let mut offset = 0_usize;
+    let magic = read_exact::<4>(bytes, &mut offset)?;
+    if &magic != CATALOG_MAGIC {
+        return Err(Error::Catalog("invalid catalog magic".to_owned()));
+    }
+    let version = u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?);
+    if version != CATALOG_VERSION {
+        return Err(Error::Catalog(format!(
+            "unsupported catalog version {version}"
+        )));
+    }
+    let next_table_id = u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?);
+    let next_column_id = u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?);
+    let table_count = u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?) as usize;
+
+    let mut catalog = Catalog::new();
+    for _ in 0..table_count {
+        let table_id = TableId(u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?));
+        let name = read_string(bytes, &mut offset)?;
+        let col_count = u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?) as usize;
+        let mut columns = Vec::with_capacity(col_count);
+        for _ in 0..col_count {
+            let column_id = ColumnId(u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?));
+            let col_name = read_string(bytes, &mut offset)?;
+            let data_type = data_type_from_tag(read_u8(bytes, &mut offset)?)?;
+            let flags = read_u8(bytes, &mut offset)?;
+            columns.push(Column::new(
+                column_id,
+                col_name,
+                data_type,
+                flags & 1 != 0,
+                flags & 2 != 0,
+            ));
+        }
+        let page_count = u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?) as usize;
+        let mut heap_pages = Vec::with_capacity(page_count);
+        for _ in 0..page_count {
+            let page = PageId(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?));
+            heap_pages.push(page);
+        }
+        catalog.restore_table(Table {
+            id: table_id,
+            name,
+            columns,
+            heap_pages,
+            primary_key: None, // filled by restore_table
+        })?;
+    }
+    catalog.set_id_counters(next_table_id, next_column_id);
+    Ok(catalog)
+}
+
+fn write_string(out: &mut Vec<u8>, value: &str) -> Result<()> {
+    let len = u16::try_from(value.len())
+        .map_err(|_| Error::Catalog("identifier too long to persist".to_owned()))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+fn read_string(bytes: &[u8], offset: &mut usize) -> Result<String> {
+    let len = u16::from_le_bytes(read_exact::<2>(bytes, offset)?) as usize;
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| Error::Catalog("catalog string overflow".to_owned()))?;
+    let slice = bytes
+        .get(*offset..end)
+        .ok_or_else(|| Error::Catalog("truncated catalog string".to_owned()))?;
+    *offset = end;
+    std::str::from_utf8(slice)
+        .map_err(|_| Error::Catalog("catalog string is not UTF-8".to_owned()))
+        .map(str::to_owned)
+}
+
+fn read_u8(bytes: &[u8], offset: &mut usize) -> Result<u8> {
+    let value = *bytes
+        .get(*offset)
+        .ok_or_else(|| Error::Catalog("truncated catalog byte".to_owned()))?;
+    *offset += 1;
+    Ok(value)
+}
+
+fn read_exact<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N]> {
+    let end = offset
+        .checked_add(N)
+        .ok_or_else(|| Error::Catalog("catalog offset overflow".to_owned()))?;
+    let slice = bytes
+        .get(*offset..end)
+        .ok_or_else(|| Error::Catalog("truncated catalog payload".to_owned()))?;
+    let mut arr = [0_u8; N];
+    arr.copy_from_slice(slice);
+    *offset = end;
+    Ok(arr)
+}
+
+const fn data_type_tag(ty: DataType) -> u8 {
+    match ty {
+        DataType::Integer => 1,
+        DataType::Float => 2,
+        DataType::Boolean => 3,
+        DataType::Text => 4,
+    }
+}
+
+fn data_type_from_tag(tag: u8) -> Result<DataType> {
+    match tag {
+        1 => Ok(DataType::Integer),
+        2 => Ok(DataType::Float),
+        3 => Ok(DataType::Boolean),
+        4 => Ok(DataType::Text),
+        other => Err(Error::Catalog(format!("unknown column type tag {other}"))),
+    }
+}

@@ -3,8 +3,9 @@
 //! Malformed input yields [`SqlError`]; the parser never panics on user SQL.
 
 use crate::ast::{
-    BinaryOp, ColumnDef, CreateTableStmt, Expr, Ident, InsertStmt, Literal, OrderBy,
-    OrderDirection, Script, SelectItem, SelectStmt, Statement, TypeName, UnaryOp,
+    Assignment, BinaryOp, ColumnDef, CreateTableStmt, DeleteStmt, Expr, Ident, InsertStmt, Literal,
+    OrderBy, OrderDirection, Script, SelectItem, SelectStmt, Statement, TypeName, UnaryOp,
+    UpdateStmt,
 };
 use crate::error::SqlError;
 use crate::lexer;
@@ -87,13 +88,15 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::Select) => {
                 Ok(Statement::Select(Box::new(self.parse_select()?)))
             }
+            TokenKind::Keyword(Keyword::Update) => Ok(Statement::Update(self.parse_update()?)),
+            TokenKind::Keyword(Keyword::Delete) => Ok(Statement::Delete(self.parse_delete()?)),
             _ => {
                 let tok = self.peek().clone();
                 Err(SqlError::parse(
                     self.source,
                     tok.span,
                     format!(
-                        "expected CREATE, INSERT, or SELECT statement, found {}",
+                        "expected CREATE, INSERT, SELECT, UPDATE, or DELETE statement, found {}",
                         tok.kind
                     ),
                 ))
@@ -249,6 +252,61 @@ impl<'a> Parser<'a> {
         }
         self.expect(&TokenKind::RightParen, "expected `)` to end VALUES row")?;
         Ok(values)
+    }
+
+    fn parse_update(&mut self) -> Result<UpdateStmt, SqlError> {
+        let start = self.peek().span;
+        self.expect_keyword(Keyword::Update)?;
+        let table = self.expect_ident("expected table name")?;
+        self.expect_keyword(Keyword::Set)?;
+        let mut assignments = Vec::new();
+        loop {
+            let column = self.expect_ident("expected column name")?;
+            self.expect(&TokenKind::Equal, "expected `=` in SET assignment")?;
+            let value = self.parse_expr()?;
+            assignments.push(Assignment { column, value });
+            if self.eat(&TokenKind::Comma) {
+                continue;
+            }
+            break;
+        }
+        if assignments.is_empty() {
+            return Err(SqlError::parse(
+                self.source,
+                start,
+                "UPDATE requires at least one SET assignment",
+            ));
+        }
+        let where_clause = if self.eat_keyword(Keyword::Where) {
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        let end = self.previous_span();
+        Ok(UpdateStmt {
+            table,
+            assignments,
+            where_clause,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_delete(&mut self) -> Result<DeleteStmt, SqlError> {
+        let start = self.peek().span;
+        self.expect_keyword(Keyword::Delete)?;
+        self.expect_keyword(Keyword::From)?;
+        let table = self.expect_ident("expected table name")?;
+        let where_clause = if self.eat_keyword(Keyword::Where) {
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        let end = self.previous_span();
+        Ok(DeleteStmt {
+            table,
+            where_clause,
+            span: start.merge(end),
+        })
     }
 
     fn parse_select(&mut self) -> Result<SelectStmt, SqlError> {

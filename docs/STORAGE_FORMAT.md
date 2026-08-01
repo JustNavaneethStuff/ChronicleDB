@@ -31,7 +31,8 @@ The first [`FILE_HEADER_LEN`](../crates/chronicle-storage/src/page.rs) = **32** 
 | 8 | 4 | `page_size` | Page size in bytes |
 | 12 | 4 | `page_count` | Total pages including meta (≥ 1) |
 | 16 | 4 | `free_list_head` | Head page id of free list, or `0` |
-| 20 | 8 | `reserved` | Must be zero |
+| 20 | 4 | `catalog_root` | Heap page id holding the catalog record, or `0` |
+| 24 | 4 | `reserved` | Must be zero |
 | 28 | 4 | `checksum` | CRC-32 of bytes `0..28` with this field treated as zero |
 
 Remaining bytes of page 0 are zero-filled.
@@ -86,6 +87,23 @@ Records grow downward from the end of the page. Free space is `upper - lower`.
 - Compaction rewrites live records tightly and **preserves slot indices**.
 - Moved/updated records that relocate within a page keep the same `slot_id`.
 
+### Heap tuple codec (Phase 5)
+
+Each live slotted record stores one encoded row:
+
+| Field | Size | Notes |
+| --- | --- | --- |
+| `codec_version` | 2 | Currently `1` |
+| `column_count` | 2 | |
+| values… | variable | tag + payload |
+
+Value tags: `0=NULL`, `1=INTEGER(i64)`, `2=FLOAT(f64 bits)`, `3=BOOLEAN(u8)`, `4=TEXT(u32 len + bytes)`.
+
+### Catalog record (Phase 5)
+
+The catalog root page stores a single record (slot 0) with magic `CATS`, version `1`,
+id counters, and per-table schema plus heap page id lists. See `chronicle-catalog::persist`.
+
 ### Checksums
 
 CRC-32 (ISO-HDLC / zlib polynomial, reflected, init/xor `0xFFFFFFFF`) protects
@@ -103,5 +121,4 @@ Index page encodings arrive with B+ trees (Phase 7). WAL records arrive in Phase
 
 ## Phase status
 
-Phase 4 implements pages + file manager. SQL still uses the in-memory catalog;
-Phase 5 will store heap tuples through this format.
+Phase 4 implemented pages + file manager. Phase 5 persists catalog metadata and heap tuples through that format. SQL still runs without a buffer pool or WAL. See [ROADMAP.md](ROADMAP.md).

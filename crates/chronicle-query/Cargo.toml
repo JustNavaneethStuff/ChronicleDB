@@ -12,9 +12,11 @@ readme = "README.md"
 chronicle-common = { workspace = true }
 chronicle-sql = { workspace = true }
 chronicle-catalog = { workspace = true }
+chronicle-storage = { workspace = true }
 
 [dev-dependencies]
 chronicle-test-support = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

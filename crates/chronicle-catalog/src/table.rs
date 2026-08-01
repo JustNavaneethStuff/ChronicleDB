@@ -1,16 +1,16 @@
-//! In-memory heap table storage.
+//! Table schema metadata and heap page list.
 
 use std::fmt::Write;
 
-use chronicle_common::{Error, Result, TableId, Value};
+use chronicle_common::{PageId, TableId};
 
 use crate::column::Column;
 use crate::name::names_eq;
 
 /// A row is an ordered list of values matching the table's column list.
-pub type Row = Vec<Value>;
+pub type Row = Vec<chronicle_common::Value>;
 
-/// In-memory table: schema metadata plus heap-stored rows.
+/// Table schema plus the list of heap pages that store its rows.
 #[derive(Debug, Clone)]
 pub struct Table {
     /// Stable table identifier.
@@ -19,8 +19,8 @@ pub struct Table {
     pub name: String,
     /// Columns in definition order.
     pub columns: Vec<Column>,
-    /// Heap rows.
-    pub rows: Vec<Row>,
+    /// Heap pages that hold this table's tuples (creation order).
+    pub heap_pages: Vec<PageId>,
     /// Index of the primary-key column, if any.
     pub primary_key: Option<usize>,
 }
@@ -34,7 +34,7 @@ impl Table {
             id,
             name: name.into(),
             columns,
-            rows: Vec::new(),
+            heap_pages: Vec::new(),
             primary_key,
         }
     }
@@ -49,46 +49,6 @@ impl Table {
     #[must_use]
     pub fn column(&self, name: &str) -> Option<&Column> {
         self.column_index(name).map(|i| &self.columns[i])
-    }
-
-    /// Number of rows currently stored.
-    #[must_use]
-    pub fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// Inserts a fully validated row.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Constraint`] when a primary-key value is duplicated.
-    pub fn insert_row(&mut self, row: Row) -> Result<()> {
-        if row.len() != self.columns.len() {
-            return Err(Error::Internal(format!(
-                "row has {} values but table `{}` has {} columns",
-                row.len(),
-                self.name,
-                self.columns.len()
-            )));
-        }
-
-        if let Some(pk) = self.primary_key {
-            let key = &row[pk];
-            if !key.is_null() {
-                for existing in &self.rows {
-                    // Primary-key equality uses value equality; NULL PK is already rejected.
-                    if &existing[pk] == key {
-                        return Err(Error::Constraint(format!(
-                            "duplicate primary key value {key} in table `{}`",
-                            self.name
-                        )));
-                    }
-                }
-            }
-        }
-
-        self.rows.push(row);
-        Ok(())
     }
 
     /// Formats a human-readable schema description.

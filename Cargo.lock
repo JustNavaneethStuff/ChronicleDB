@@ -78,6 +78,8 @@ name = "chronicle-catalog"
 version = "0.1.0"
 dependencies = [
  "chronicle-common",
+ "chronicle-storage",
+ "tempfile",
 ]
 
 [[package]]
@@ -127,7 +129,9 @@ dependencies = [
  "chronicle-catalog",
  "chronicle-common",
  "chronicle-sql",
+ "chronicle-storage",
  "chronicle-test-support",
+ "tempfile",
 ]
 
 [[package]]

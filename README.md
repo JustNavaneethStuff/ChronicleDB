@@ -8,18 +8,15 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 4)
+## Feature status (Phase 5)
 
 | Area | Status |
 | --- | --- |
-| Cargo workspace and crate boundaries | Done |
-| Shared IDs, `Value`, typed errors | Done |
-| Public `Database` API | Done |
-| Interactive CLI REPL | Done |
 | SQL lexer / parser | Done |
-| In-memory `CREATE` / `INSERT` / `SELECT` | Done |
+| `CREATE` / `INSERT` / `SELECT` / `UPDATE` / `DELETE` | Done |
 | Slotted pages + file manager | Done |
-| Persistent catalog/heap via SQL | Phase 5 |
+| Persistent catalog + heap tables | Done |
+| Buffer pool | Phase 6 |
 | Indexes, planner, WAL, recovery | Later phases |
 
 ## Example (target experience)
@@ -35,7 +32,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 4 adds on-disk pages and a file manager. SQL still executes in memory; Phase 5 will persist tables through the storage engine.
+Phase 5 persists tables and rows in the database file. Reopening the same path restores schema and data.
 
 ## Architecture
 
@@ -160,14 +157,15 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 
 ## Known limitations
 
-- SQL table data is still in-memory only (storage engine is not wired to the executor yet).
-- No buffer pool, indexes, transactions, WAL, or crash recovery yet.
-- No `UPDATE` / `DELETE` / joins / aggregates yet.
-- Not crash-safe for SQL data; not production-ready.
+- No buffer pool yet (every page op reads/writes through the file manager).
+- No indexes, transactions, WAL, or crash recovery yet.
+- Catalog must fit on a single page.
+- No joins / aggregates / `DROP` yet.
+- Not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 5 — persistent catalog and heap tables**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 6 — buffer pool**.
 
 ## License
 
