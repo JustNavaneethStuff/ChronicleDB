@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use chronicle_common::{Error, PageId, Result};
+use chronicle_common::{Error, Lsn, PageId, Result};
 
 use crate::checksum::crc32;
 use crate::page::{
@@ -22,6 +22,8 @@ const OFF_PAGE_COUNT: usize = 12;
 const OFF_FREE_HEAD: usize = 16;
 const OFF_CATALOG_ROOT: usize = 20;
 const OFF_CHECKSUM: usize = 28;
+/// Checkpoint LSN lives in the meta page tail (outside the checksummed header).
+const OFF_CHECKPOINT_LSN: usize = 32;
 
 /// Manages a ChronicleDB data file on disk.
 #[derive(Debug)]
@@ -32,6 +34,7 @@ pub struct FileManager {
     page_count: u32,
     free_head: u32,
     catalog_root: u32,
+    checkpoint_lsn: u64,
 }
 
 impl FileManager {
@@ -69,6 +72,7 @@ impl FileManager {
             page_count: 1,
             free_head: 0,
             catalog_root: 0,
+            checkpoint_lsn: 0,
         };
         mgr.write_meta()?;
         mgr.sync()?;
@@ -155,6 +159,16 @@ impl FileManager {
             )));
         }
 
+        let mut checkpoint_lsn = 0_u64;
+        if file_len >= (OFF_CHECKPOINT_LSN + 8) as u64 {
+            let mut lsn_buf = [0_u8; 8];
+            file.seek(SeekFrom::Start(OFF_CHECKPOINT_LSN as u64))
+                .map_err(|source| Error::io(&path, source))?;
+            if file.read_exact(&mut lsn_buf).is_ok() {
+                checkpoint_lsn = u64::from_le_bytes(lsn_buf);
+            }
+        }
+
         Ok(Self {
             path,
             file,
@@ -162,6 +176,7 @@ impl FileManager {
             page_count,
             free_head,
             catalog_root,
+            checkpoint_lsn,
         })
     }
 
@@ -217,6 +232,50 @@ impl FileManager {
         }
         self.catalog_root = raw;
         self.write_meta()
+    }
+
+    /// Returns the durable checkpoint LSN stored in the meta page tail.
+    #[must_use]
+    pub fn checkpoint_lsn(&self) -> Lsn {
+        Lsn(self.checkpoint_lsn)
+    }
+
+    /// Updates the checkpoint LSN and writes the meta page.
+    ///
+    /// # Errors
+    ///
+    /// Propagates meta write errors.
+    pub fn set_checkpoint_lsn(&mut self, lsn: Lsn) -> Result<()> {
+        self.checkpoint_lsn = lsn.0;
+        self.write_meta()
+    }
+
+    /// Installs a full page image (used by WAL redo).
+    ///
+    /// Extends `page_count` when the image refers to a newly allocated page id.
+    ///
+    /// # Errors
+    ///
+    /// Returns storage errors for size mismatches or I/O failures.
+    pub fn install_page_image(&mut self, page_id: PageId, bytes: &[u8]) -> Result<()> {
+        if page_id == META_PAGE_ID {
+            return Err(Error::Storage(
+                "cannot install WAL image onto meta page 0".to_owned(),
+            ));
+        }
+        if bytes.len() != self.page_size {
+            return Err(Error::Storage(format!(
+                "page image size {} does not match page_size {}",
+                bytes.len(),
+                self.page_size
+            )));
+        }
+        let raw = page_id_raw(page_id);
+        if raw >= self.page_count {
+            self.page_count = raw.saturating_add(1);
+            self.write_meta()?;
+        }
+        self.write_page_raw(page_id, bytes)
     }
 
     /// Allocates a heap page and returns its id.
@@ -387,6 +446,10 @@ impl FileManager {
         write_u32(&mut meta, OFF_CHECKSUM, 0)?;
         let sum = crc32(&meta[..OFF_CHECKSUM]);
         write_u32(&mut meta, OFF_CHECKSUM, sum)?;
+        if meta.len() >= OFF_CHECKPOINT_LSN + 8 {
+            meta[OFF_CHECKPOINT_LSN..OFF_CHECKPOINT_LSN + 8]
+                .copy_from_slice(&self.checkpoint_lsn.to_le_bytes());
+        }
         self.write_page_raw(META_PAGE_ID, &meta)
     }
 

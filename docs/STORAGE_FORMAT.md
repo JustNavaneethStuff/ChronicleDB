@@ -123,8 +123,30 @@ Index leaf/internal pages reuse the slotted layout. Slot 0 holds node metadata
 (`next_leaf` or `rightmost` child). Remaining slots store sorted key entries
 (leaf: key + `RecordId`; internal: separator key + child `PageId`).
 
-WAL records arrive in Phase 10.
+### Checkpoint LSN (Phase 10)
+
+Meta page bytes `32..40` store a little-endian `u64` checkpoint LSN (outside the
+checksummed 32-byte header). Value `0` means no checkpoint.
+
+## WAL file (`{db}.wal`)
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | magic `CWAL` |
+| 4 | 2 | version (`1`) |
+| 6 | 2 | reserved (`0`) |
+
+Records append after the header:
+
+| Field | Size | Notes |
+| --- | --- | --- |
+| `payload_len` | 4 | little-endian |
+| `crc32` | 4 | CRC of payload |
+| `payload` | variable | kind + body |
+
+Payload kinds: `1 = PageImage` (`lsn u64`, `txn_id u64`, `page_id u32`, `len u32`, bytes),
+`2 = Commit` (`lsn u64`, `txn_id u64`).
 
 ## Phase status
 
-Phases 4–7 cover pages, persistent heaps, the buffer pool, and B+ tree indexes. See [ROADMAP.md](ROADMAP.md).
+Phases 4–10 cover pages, heaps, buffer pool, indexes, and WAL redo. See [ROADMAP.md](ROADMAP.md).

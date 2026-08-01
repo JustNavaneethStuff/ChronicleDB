@@ -1,6 +1,6 @@
 # SQL support
 
-## Status (Phase 9)
+## Status (Phase 10)
 
 | Feature | Parsed | Executed | Persistent |
 | --- | --- | --- | --- |
@@ -19,7 +19,6 @@
 - `DROP TABLE` / `DROP INDEX`
 - Cost-based optimization / statistics
 - Joins, aggregates, `GROUP BY`, `HAVING`
-- WAL / crash recovery
 
 ## Semantics notes
 
@@ -31,3 +30,4 @@
 - `WHERE` keeps only SQL `TRUE` rows.
 - Heap pages are cached in a buffer pool (default 64 frames).
 - Statements outside `BEGIN`…`COMMIT` autocommit; table locks are Shared for reads and Exclusive for writes. See [TRANSACTIONS.md](TRANSACTIONS.md).
+- Commits use write-ahead logging (`{db}.wal`) with redo recovery on open. See [RECOVERY.md](RECOVERY.md).

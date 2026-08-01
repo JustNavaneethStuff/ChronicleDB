@@ -168,6 +168,8 @@ name = "chronicle-transaction"
 version = "0.1.0"
 dependencies = [
  "chronicle-common",
+ "chronicle-storage",
+ "tempfile",
 ]
 
 [[package]]
