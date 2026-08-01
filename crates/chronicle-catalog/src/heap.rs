@@ -1,7 +1,7 @@
-//! Heap table operations on slotted pages.
+//! Heap table operations through the buffer pool.
 
 use chronicle_common::{Error, RecordId, Result, Value};
-use chronicle_storage::{decode_row, encode_row, FileManager};
+use chronicle_storage::{decode_row, encode_row, BufferPool};
 
 use crate::table::{Row, Table};
 
@@ -10,18 +10,22 @@ use crate::table::{Row, Table};
 /// # Errors
 ///
 /// Returns storage or codec errors.
-pub fn scan_table(file: &mut FileManager, table: &Table) -> Result<Vec<(RecordId, Row)>> {
+pub fn scan_table(pool: &mut BufferPool, table: &Table) -> Result<Vec<(RecordId, Row)>> {
     let mut out = Vec::new();
     for &page_id in &table.heap_pages {
-        let page = file.read_heap_page(page_id)?;
-        let count = page.slot_count()?;
-        for slot_idx in 0..count {
-            let slot = chronicle_common::SlotId(slot_idx);
-            if let Ok(bytes) = page.get(slot) {
-                let row = decode_row(bytes)?;
-                out.push((RecordId::new(page_id, slot), row));
+        let frame = pool.pin(page_id)?;
+        {
+            let page = pool.get_page(frame)?;
+            let count = page.slot_count()?;
+            for slot_idx in 0..count {
+                let slot = chronicle_common::SlotId(slot_idx);
+                if let Ok(bytes) = page.get(slot) {
+                    let row = decode_row(bytes)?;
+                    out.push((RecordId::new(page_id, slot), row));
+                }
             }
         }
+        pool.unpin(frame)?;
     }
     Ok(out)
 }
@@ -31,7 +35,7 @@ pub fn scan_table(file: &mut FileManager, table: &Table) -> Result<Vec<(RecordId
 /// # Errors
 ///
 /// Returns constraint, storage, or codec errors.
-pub fn insert_row(file: &mut FileManager, table: &mut Table, row: &Row) -> Result<RecordId> {
+pub fn insert_row(pool: &mut BufferPool, table: &mut Table, row: &Row) -> Result<RecordId> {
     if row.len() != table.columns.len() {
         return Err(Error::Internal(format!(
             "row has {} values but table `{}` has {} columns",
@@ -49,7 +53,7 @@ pub fn insert_row(file: &mut FileManager, table: &mut Table, row: &Row) -> Resul
                 table.name, table.columns[pk].name
             )));
         }
-        for (_, existing) in scan_table(file, table)? {
+        for (_, existing) in scan_table(pool, table)? {
             if &existing[pk] == key {
                 return Err(Error::Constraint(format!(
                     "duplicate primary key value {key} in table `{}`",
@@ -61,7 +65,7 @@ pub fn insert_row(file: &mut FileManager, table: &mut Table, row: &Row) -> Resul
 
     let encoded = encode_row(row)?;
     if table.heap_pages.is_empty() {
-        let page_id = file.allocate_heap_page()?;
+        let page_id = pool.allocate_heap_page()?;
         table.heap_pages.push(page_id);
     }
 
@@ -71,24 +75,30 @@ pub fn insert_row(file: &mut FileManager, table: &mut Table, row: &Row) -> Resul
             .heap_pages
             .last()
             .ok_or_else(|| Error::Internal("heap page list empty".to_owned()))?;
-        let mut page = file.read_heap_page(page_id)?;
-        match page.insert(&encoded) {
+        let frame = pool.pin(page_id)?;
+        let insert_result = pool.get_page_mut(frame)?.insert(&encoded);
+        match insert_result {
             Ok(slot) => {
-                file.write_heap_page(&page)?;
+                pool.mark_dirty(frame)?;
+                pool.unpin(frame)?;
                 return Ok(RecordId::new(page_id, slot));
             }
             Err(err) if is_insufficient_space(&err) => {
+                pool.unpin(frame)?;
                 if allocated_fresh {
                     return Err(Error::Storage(format!(
                         "row is too large to fit on a {}-byte page",
-                        file.page_size()
+                        pool.page_size()
                     )));
                 }
-                let page_id = file.allocate_heap_page()?;
+                let page_id = pool.allocate_heap_page()?;
                 table.heap_pages.push(page_id);
                 allocated_fresh = true;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                pool.unpin(frame)?;
+                return Err(err);
+            }
         }
     }
 }
@@ -98,10 +108,20 @@ pub fn insert_row(file: &mut FileManager, table: &mut Table, row: &Row) -> Resul
 /// # Errors
 ///
 /// Returns storage errors when the page/slot is invalid.
-pub fn delete_record(file: &mut FileManager, rid: RecordId) -> Result<()> {
-    let mut page = file.read_heap_page(rid.page_id)?;
-    page.delete(rid.slot_id)?;
-    file.write_heap_page(&page)
+pub fn delete_record(pool: &mut BufferPool, rid: RecordId) -> Result<()> {
+    let frame = pool.pin(rid.page_id)?;
+    let result = pool.get_page_mut(frame)?.delete(rid.slot_id);
+    match result {
+        Ok(()) => {
+            pool.mark_dirty(frame)?;
+            pool.unpin(frame)?;
+            Ok(())
+        }
+        Err(err) => {
+            pool.unpin(frame)?;
+            Err(err)
+        }
+    }
 }
 
 /// Updates a row by record id.
@@ -109,11 +129,21 @@ pub fn delete_record(file: &mut FileManager, rid: RecordId) -> Result<()> {
 /// # Errors
 ///
 /// Returns storage or codec errors.
-pub fn update_record(file: &mut FileManager, rid: RecordId, row: &[Value]) -> Result<()> {
+pub fn update_record(pool: &mut BufferPool, rid: RecordId, row: &[Value]) -> Result<()> {
     let encoded = encode_row(row)?;
-    let mut page = file.read_heap_page(rid.page_id)?;
-    page.update(rid.slot_id, &encoded)?;
-    file.write_heap_page(&page)
+    let frame = pool.pin(rid.page_id)?;
+    let result = pool.get_page_mut(frame)?.update(rid.slot_id, &encoded);
+    match result {
+        Ok(()) => {
+            pool.mark_dirty(frame)?;
+            pool.unpin(frame)?;
+            Ok(())
+        }
+        Err(err) => {
+            pool.unpin(frame)?;
+            Err(err)
+        }
+    }
 }
 
 /// Updates in place or relocates by deleting and inserting into the table heap.
@@ -122,7 +152,7 @@ pub fn update_record(file: &mut FileManager, rid: RecordId, row: &[Value]) -> Re
 ///
 /// Returns storage, codec, or constraint errors.
 pub fn update_row(
-    file: &mut FileManager,
+    pool: &mut BufferPool,
     table: &mut Table,
     rid: RecordId,
     row: &Row,
@@ -135,7 +165,7 @@ pub fn update_row(
                 table.name, table.columns[pk].name
             )));
         }
-        for (existing_rid, existing) in scan_table(file, table)? {
+        for (existing_rid, existing) in scan_table(pool, table)? {
             if existing_rid != rid && &existing[pk] == key {
                 return Err(Error::Constraint(format!(
                     "duplicate primary key value {key} in table `{}`",
@@ -145,11 +175,11 @@ pub fn update_row(
         }
     }
 
-    match update_record(file, rid, row) {
+    match update_record(pool, rid, row) {
         Ok(()) => Ok(rid),
         Err(err) if is_insufficient_space(&err) => {
-            delete_record(file, rid)?;
-            insert_row(file, table, row)
+            delete_record(pool, rid)?;
+            insert_row(pool, table, row)
         }
         Err(err) => Err(err),
     }

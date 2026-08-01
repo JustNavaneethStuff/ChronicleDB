@@ -1,7 +1,7 @@
-//! Persist and reload catalog metadata through the file manager.
+//! Persist and reload catalog metadata through the buffer pool.
 
 use chronicle_common::{ColumnId, DataType, Error, PageId, Result, TableId};
-use chronicle_storage::{FileManager, SlottedPage};
+use chronicle_storage::{BufferPool, SlottedPage};
 
 use crate::catalog::Catalog;
 use crate::column::Column;
@@ -15,16 +15,20 @@ const CATALOG_VERSION: u16 = 1;
 /// # Errors
 ///
 /// Returns storage or catalog decode errors.
-pub fn load_catalog(file: &mut FileManager) -> Result<Catalog> {
-    let Some(root) = file.catalog_root() else {
+pub fn load_catalog(pool: &mut BufferPool) -> Result<Catalog> {
+    let Some(root) = pool.catalog_root() else {
         return Ok(Catalog::new());
     };
-    let page = file.read_heap_page(root)?;
-    // Catalog is stored as a single record in slot 0.
-    let bytes = page
-        .get(chronicle_common::SlotId(0))
-        .map_err(|_| Error::Catalog("catalog page is missing the catalog record".to_owned()))?;
-    decode_catalog(bytes)
+    let frame = pool.pin(root)?;
+    let result = (|| {
+        let page = pool.get_page(frame)?;
+        let bytes = page
+            .get(chronicle_common::SlotId(0))
+            .map_err(|_| Error::Catalog("catalog page is missing the catalog record".to_owned()))?;
+        decode_catalog(bytes)
+    })();
+    pool.unpin(frame)?;
+    result
 }
 
 /// Saves the catalog to disk, allocating a catalog page when needed.
@@ -32,17 +36,17 @@ pub fn load_catalog(file: &mut FileManager) -> Result<Catalog> {
 /// # Errors
 ///
 /// Returns storage errors when the catalog does not fit on one page or I/O fails.
-pub fn save_catalog(file: &mut FileManager, catalog: &Catalog) -> Result<()> {
+pub fn save_catalog(pool: &mut BufferPool, catalog: &Catalog) -> Result<()> {
     let bytes = encode_catalog(catalog)?;
-    let root = if let Some(root) = file.catalog_root() {
+    let root = if let Some(root) = pool.catalog_root() {
         root
     } else {
-        let root = file.allocate_heap_page()?;
-        file.set_catalog_root(Some(root))?;
+        let root = pool.allocate_heap_page()?;
+        pool.set_catalog_root(Some(root))?;
         root
     };
 
-    let mut page = SlottedPage::new_heap(root, file.page_size())?;
+    let mut page = SlottedPage::new_heap(root, pool.page_size())?;
     page.insert(&bytes).map_err(|err| {
         if err.to_string().contains("insufficient space") {
             Error::Catalog(
@@ -53,7 +57,11 @@ pub fn save_catalog(file: &mut FileManager, catalog: &Catalog) -> Result<()> {
             err
         }
     })?;
-    file.write_heap_page(&page)?;
+
+    let frame = pool.pin(root)?;
+    *pool.get_page_mut(frame)? = page;
+    pool.mark_dirty(frame)?;
+    pool.unpin(frame)?;
     Ok(())
 }
 
@@ -110,13 +118,14 @@ fn decode_catalog(bytes: &[u8]) -> Result<Catalog> {
     }
     let next_table_id = u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?);
     let next_column_id = u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?);
-    let table_count = u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?) as usize;
+    let table_count = usize::try_from(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?))
+        .map_err(|_| Error::Catalog("table count does not fit usize".to_owned()))?;
 
     let mut catalog = Catalog::new();
     for _ in 0..table_count {
         let table_id = TableId(u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?));
         let name = read_string(bytes, &mut offset)?;
-        let col_count = u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?) as usize;
+        let col_count = usize::from(u16::from_le_bytes(read_exact::<2>(bytes, &mut offset)?));
         let mut columns = Vec::with_capacity(col_count);
         for _ in 0..col_count {
             let column_id = ColumnId(u64::from_le_bytes(read_exact::<8>(bytes, &mut offset)?));
@@ -131,7 +140,8 @@ fn decode_catalog(bytes: &[u8]) -> Result<Catalog> {
                 flags & 2 != 0,
             ));
         }
-        let page_count = u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?) as usize;
+        let page_count = usize::try_from(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?))
+            .map_err(|_| Error::Catalog("heap page count does not fit usize".to_owned()))?;
         let mut heap_pages = Vec::with_capacity(page_count);
         for _ in 0..page_count {
             let page = PageId(u32::from_le_bytes(read_exact::<4>(bytes, &mut offset)?));
@@ -158,7 +168,7 @@ fn write_string(out: &mut Vec<u8>, value: &str) -> Result<()> {
 }
 
 fn read_string(bytes: &[u8], offset: &mut usize) -> Result<String> {
-    let len = u16::from_le_bytes(read_exact::<2>(bytes, offset)?) as usize;
+    let len = usize::from(u16::from_le_bytes(read_exact::<2>(bytes, offset)?));
     let end = offset
         .checked_add(len)
         .ok_or_else(|| Error::Catalog("catalog string overflow".to_owned()))?;

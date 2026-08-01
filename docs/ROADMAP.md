@@ -34,16 +34,17 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Persist and reopen pages; corruption tests
 - [x] Storage format documentation matching the implementation
 
-## Phase 5 — Persistent catalog and heap tables (current)
+## Phase 5 — Persistent catalog and heap tables
 
 - [x] Row encoding / decoding
 - [x] Persistent catalog + heap page lists
 - [x] Reopen and query persisted data
 - [x] SQL `UPDATE` / `DELETE`
 
-## Phase 6 — Buffer pool
+## Phase 6 — Buffer pool (current)
 
-- Pin/unpin, dirty tracking, LRU, metrics
+- [x] Pin/unpin, dirty tracking, LRU, metrics
+- [x] Heap and catalog I/O through the pool
 
 ## Phase 7 — B+ tree indexes
 

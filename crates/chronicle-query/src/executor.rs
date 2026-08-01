@@ -8,7 +8,7 @@ use chronicle_sql::{
     ColumnDef, CreateTableStmt, DeleteStmt, Expr, InsertStmt, OrderDirection, SelectItem,
     SelectStmt, Statement, TypeName, UpdateStmt,
 };
-use chronicle_storage::FileManager;
+use chronicle_storage::BufferPool;
 
 use crate::eval::{compare_values, eval_constant, eval_expr, predicate_matches};
 
@@ -35,33 +35,33 @@ pub enum ExecResult {
 ///
 /// Returns catalog, constraint, query, or storage errors.
 pub fn execute_statement(
-    file: &mut FileManager,
+    pool: &mut BufferPool,
     catalog: &mut Catalog,
     statement: &Statement,
 ) -> Result<ExecResult> {
     match statement {
         Statement::CreateTable(stmt) => {
-            execute_create_table(file, catalog, stmt)?;
+            execute_create_table(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: 0 })
         }
         Statement::Insert(stmt) => {
-            let n = execute_insert(file, catalog, stmt)?;
+            let n = execute_insert(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
         }
-        Statement::Select(stmt) => execute_select(file, catalog, stmt),
+        Statement::Select(stmt) => execute_select(pool, catalog, stmt),
         Statement::Update(stmt) => {
-            let n = execute_update(file, catalog, stmt)?;
+            let n = execute_update(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
         }
         Statement::Delete(stmt) => {
-            let n = execute_delete(file, catalog, stmt)?;
+            let n = execute_delete(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
         }
     }
 }
 
 fn execute_create_table(
-    file: &mut FileManager,
+    pool: &mut BufferPool,
     catalog: &mut Catalog,
     stmt: &CreateTableStmt,
 ) -> Result<()> {
@@ -70,8 +70,8 @@ fn execute_create_table(
         columns.push(column_from_def(catalog, def));
     }
     catalog.create_table(stmt.name.name.clone(), columns)?;
-    save_catalog(file, catalog)?;
-    file.sync()?;
+    save_catalog(pool, catalog)?;
+    pool.sync()?;
     Ok(())
 }
 
@@ -94,7 +94,7 @@ const fn type_name_to_data_type(ty: TypeName) -> DataType {
     }
 }
 
-fn execute_insert(file: &mut FileManager, catalog: &mut Catalog, stmt: &InsertStmt) -> Result<u64> {
+fn execute_insert(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &InsertStmt) -> Result<u64> {
     let table_name = stmt.table.name.clone();
     if catalog.table(&table_name).is_none() {
         return Err(Error::Catalog(format!(
@@ -148,7 +148,7 @@ fn execute_insert(file: &mut FileManager, catalog: &mut Catalog, stmt: &InsertSt
             .heap_pages
             .len();
         let table = catalog.table_mut(&table_name).expect("checked above");
-        insert_row(file, table, &row)?;
+        insert_row(pool, table, &row)?;
         if table.heap_pages.len() != before {
             pages_changed = true;
         }
@@ -156,9 +156,9 @@ fn execute_insert(file: &mut FileManager, catalog: &mut Catalog, stmt: &InsertSt
     }
 
     if pages_changed {
-        save_catalog(file, catalog)?;
+        save_catalog(pool, catalog)?;
     }
-    file.sync()?;
+    pool.sync()?;
     Ok(inserted)
 }
 
@@ -198,7 +198,7 @@ fn validate_insert_value(table: &Table, col_idx: usize, value: &Value) -> Result
 }
 
 fn execute_select(
-    file: &mut FileManager,
+    pool: &mut BufferPool,
     catalog: &Catalog,
     stmt: &SelectStmt,
 ) -> Result<ExecResult> {
@@ -206,7 +206,7 @@ fn execute_select(
         .table(&stmt.from.name)
         .ok_or_else(|| Error::Catalog(format!("table `{}` does not exist", stmt.from.name)))?;
 
-    let scanned = scan_table(file, table)?;
+    let scanned = scan_table(pool, table)?;
     let mut matched: Vec<(usize, Vec<Value>)> = Vec::new();
     for (idx, (_rid, row)) in scanned.into_iter().enumerate() {
         if let Some(pred) = &stmt.where_clause {
@@ -272,7 +272,7 @@ fn execute_select(
     Ok(ExecResult::Rows { columns, rows })
 }
 
-fn execute_update(file: &mut FileManager, catalog: &mut Catalog, stmt: &UpdateStmt) -> Result<u64> {
+fn execute_update(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &UpdateStmt) -> Result<u64> {
     let table_name = stmt.table.name.clone();
     if catalog.table(&table_name).is_none() {
         return Err(Error::Catalog(format!(
@@ -297,7 +297,7 @@ fn execute_update(file: &mut FileManager, catalog: &mut Catalog, stmt: &UpdateSt
 
     let targets = {
         let table = catalog.table(&table_name).expect("checked");
-        let scanned = scan_table(file, table)?;
+        let scanned = scan_table(pool, table)?;
         let mut matched = Vec::new();
         for (rid, row) in scanned {
             if let Some(pred) = &stmt.where_clause {
@@ -336,7 +336,7 @@ fn execute_update(file: &mut FileManager, catalog: &mut Catalog, stmt: &UpdateSt
             .heap_pages
             .len();
         let table = catalog.table_mut(&table_name).expect("checked");
-        update_row(file, table, rid, &row)?;
+        update_row(pool, table, rid, &row)?;
         if table.heap_pages.len() != before {
             pages_changed = true;
         }
@@ -344,19 +344,19 @@ fn execute_update(file: &mut FileManager, catalog: &mut Catalog, stmt: &UpdateSt
     }
 
     if pages_changed {
-        save_catalog(file, catalog)?;
+        save_catalog(pool, catalog)?;
     }
-    file.sync()?;
+    pool.sync()?;
     Ok(updated)
 }
 
-fn execute_delete(file: &mut FileManager, catalog: &mut Catalog, stmt: &DeleteStmt) -> Result<u64> {
+fn execute_delete(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &DeleteStmt) -> Result<u64> {
     let table_name = stmt.table.name.clone();
     let table = catalog
         .table(&table_name)
         .ok_or_else(|| Error::Catalog(format!("table `{table_name}` does not exist")))?;
 
-    let scanned = scan_table(file, table)?;
+    let scanned = scan_table(pool, table)?;
     let mut targets = Vec::new();
     for (rid, row) in scanned {
         if let Some(pred) = &stmt.where_clause {
@@ -368,9 +368,9 @@ fn execute_delete(file: &mut FileManager, catalog: &mut Catalog, stmt: &DeleteSt
     }
 
     for rid in &targets {
-        delete_record(file, *rid)?;
+        delete_record(pool, *rid)?;
     }
-    file.sync()?;
+    pool.sync()?;
     Ok(u64::try_from(targets.len()).unwrap_or(u64::MAX))
 }
 
@@ -471,16 +471,25 @@ fn default_select_name(expr: &Expr) -> String {
 #[cfg(test)]
 mod tests {
     use chronicle_sql::parse;
-    use chronicle_storage::FileManager;
+    use chronicle_storage::{BufferPool, FileManager};
     use tempfile::TempDir;
 
     use super::*;
 
-    fn open_temp() -> (TempDir, FileManager, Catalog) {
+    fn open_pool(path: &std::path::Path, page_size: usize) -> BufferPool {
+        let file = if path.exists() {
+            FileManager::open(path).unwrap()
+        } else {
+            FileManager::create(path, page_size).unwrap()
+        };
+        BufferPool::new(file, 8).unwrap()
+    }
+
+    fn open_temp() -> (TempDir, BufferPool, Catalog) {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("phase5.cdb");
-        let file = FileManager::create(&path, 256).unwrap();
-        (dir, file, Catalog::new())
+        let pool = open_pool(&path, 256);
+        (dir, pool, Catalog::new())
     }
 
     #[test]
@@ -488,7 +497,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("e2e.cdb");
         {
-            let mut file = FileManager::create(&path, 512).unwrap();
+            let mut pool = open_pool(&path, 512);
             let mut catalog = Catalog::new();
             for sql in [
                 "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, active BOOLEAN NOT NULL);",
@@ -496,15 +505,15 @@ mod tests {
                 "UPDATE users SET active = false WHERE id = 1;",
             ] {
                 let script = parse(sql).unwrap();
-                execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap();
+                execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
             }
         }
 
-        let mut file = FileManager::open(&path).unwrap();
-        let catalog = chronicle_catalog::load_catalog(&mut file).unwrap();
+        let mut pool = open_pool(&path, 512);
+        let catalog = chronicle_catalog::load_catalog(&mut pool).unwrap();
         let script = parse("SELECT name FROM users WHERE active = false ORDER BY name;").unwrap();
         let mut catalog = catalog;
-        let result = execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap();
+        let result = execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
         let ExecResult::Rows { columns, rows } = result else {
             panic!("rows");
         };
@@ -520,18 +529,18 @@ mod tests {
 
     #[test]
     fn delete_rows() {
-        let (_dir, mut file, mut catalog) = open_temp();
+        let (_dir, mut pool, mut catalog) = open_temp();
         for sql in [
             "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
             "INSERT INTO t VALUES (1, 'a'), (2, 'b');",
             "DELETE FROM t WHERE id = 1;",
         ] {
             let script = parse(sql).unwrap();
-            execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap();
+            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
         }
         let script = parse("SELECT id FROM t;").unwrap();
         let ExecResult::Rows { rows, .. } =
-            execute_statement(&mut file, &mut catalog, &script.statements[0]).unwrap()
+            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap()
         else {
             panic!("rows");
         };

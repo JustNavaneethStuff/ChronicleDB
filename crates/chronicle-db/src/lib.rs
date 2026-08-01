@@ -1,7 +1,7 @@
 //! Public library API for ChronicleDB.
 //!
-//! Phase 5 persists catalog metadata and heap tuples through the page file
-//! manager. Opening an existing path reloads tables and rows from disk.
+//! Phase 6 routes heap page access through a fixed-capacity buffer pool with
+//! pin/unpin, dirty tracking, and LRU eviction.
 
 #![forbid(unsafe_code)]
 
@@ -10,25 +10,29 @@ use std::path::{Path, PathBuf};
 use chronicle_catalog::{load_catalog, Catalog};
 use chronicle_query::{execute_statement, ExecResult};
 use chronicle_sql::{parse_sql, Statement};
-use chronicle_storage::FileManager;
+use chronicle_storage::{BufferPool, FileManager};
 use tracing::{debug, info};
 
 pub use chronicle_common::{
     ColumnId, DataType, DatabaseId, Error, IndexId, PageId, RecordId, Result, SlotId, TableId,
     Value, DEFAULT_PAGE_SIZE,
 };
+pub use chronicle_storage::{BufferPoolMetrics, DEFAULT_BUFFER_POOL_CAPACITY};
 
 /// Configuration used when opening a database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseConfig {
     /// Fixed page size in bytes. Defaults to [`DEFAULT_PAGE_SIZE`].
     pub page_size: usize,
+    /// Number of buffer-pool frames. Defaults to [`DEFAULT_BUFFER_POOL_CAPACITY`].
+    pub buffer_pool_capacity: usize,
 }
 
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             page_size: DEFAULT_PAGE_SIZE,
+            buffer_pool_capacity: DEFAULT_BUFFER_POOL_CAPACITY,
         }
     }
 }
@@ -82,7 +86,7 @@ impl QueryResult {
 pub struct Database {
     path: PathBuf,
     config: DatabaseConfig,
-    file: FileManager,
+    pool: BufferPool,
     catalog: Catalog,
 }
 
@@ -103,8 +107,9 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Internal`] when `config.page_size` is zero, or storage
-    /// errors when the file cannot be opened or the catalog cannot be loaded.
+    /// Returns [`Error::Internal`] when `config.page_size` is zero, storage
+    /// errors when the file cannot be opened, or buffer-pool errors when
+    /// `buffer_pool_capacity` is zero.
     pub fn open_with_config(path: impl AsRef<Path>, config: DatabaseConfig) -> Result<Self> {
         if config.page_size == 0 {
             return Err(Error::Internal(
@@ -113,9 +118,14 @@ impl Database {
         }
 
         let path = path.as_ref().to_path_buf();
-        info!(path = %path.display(), page_size = config.page_size, "opening database");
+        info!(
+            path = %path.display(),
+            page_size = config.page_size,
+            buffer_pool_capacity = config.buffer_pool_capacity,
+            "opening database"
+        );
 
-        let mut file = if path.exists() {
+        let file = if path.exists() {
             let file = FileManager::open(&path)?;
             if file.page_size() != config.page_size {
                 return Err(Error::Storage(format!(
@@ -129,11 +139,12 @@ impl Database {
             FileManager::create(&path, config.page_size)?
         };
 
-        let catalog = load_catalog(&mut file)?;
+        let mut pool = BufferPool::new(file, config.buffer_pool_capacity)?;
+        let catalog = load_catalog(&mut pool)?;
         Ok(Self {
             path,
             config,
-            file,
+            pool,
             catalog,
         })
     }
@@ -148,6 +159,12 @@ impl Database {
     #[must_use]
     pub fn config(&self) -> &DatabaseConfig {
         &self.config
+    }
+
+    /// Returns a snapshot of buffer-pool metrics.
+    #[must_use]
+    pub fn buffer_metrics(&self) -> BufferPoolMetrics {
+        self.pool.metrics()
     }
 
     /// Returns table names in creation order.
@@ -178,7 +195,7 @@ impl Database {
 
         let mut last = ExecResult::Done { rows_affected: 0 };
         for statement in &script.statements {
-            last = execute_statement(&mut self.file, &mut self.catalog, statement)?;
+            last = execute_statement(&mut self.pool, &mut self.catalog, statement)?;
         }
         Ok(map_exec_result(last))
     }
@@ -195,7 +212,7 @@ impl Database {
         match script.statements.as_slice() {
             [] => Err(Error::Sql("expected a SQL statement".to_owned())),
             [Statement::Select(_)] => {
-                match execute_statement(&mut self.file, &mut self.catalog, &script.statements[0])? {
+                match execute_statement(&mut self.pool, &mut self.catalog, &script.statements[0])? {
                     ExecResult::Rows { columns, rows } => Ok(QueryResult { columns, rows }),
                     ExecResult::Done { .. } => Err(Error::Internal(
                         "SELECT produced a non-row result".to_owned(),
@@ -212,14 +229,14 @@ impl Database {
         }
     }
 
-    /// Flushes and closes the database file.
+    /// Flushes dirty buffer frames and closes the database file.
     ///
     /// # Errors
     ///
     /// Returns I/O errors from the final sync.
     pub fn close(mut self) -> Result<()> {
         info!(path = %self.path.display(), "closing database");
-        self.file.sync()?;
+        self.pool.sync()?;
         Ok(())
     }
 }
@@ -278,6 +295,28 @@ mod tests {
     }
 
     #[test]
+    fn buffer_pool_records_hits_on_repeated_scan() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("hits.cdb");
+        let mut db = Database::open_with_config(
+            &path,
+            DatabaseConfig {
+                page_size: DEFAULT_PAGE_SIZE,
+                buffer_pool_capacity: 8,
+            },
+        )
+        .unwrap();
+        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+            .unwrap();
+        db.execute("INSERT INTO t VALUES (1, 'a');").unwrap();
+        let _ = db.query("SELECT id FROM t;").unwrap();
+        let before = db.buffer_metrics();
+        let _ = db.query("SELECT id FROM t;").unwrap();
+        let after = db.buffer_metrics();
+        assert!(after.hits > before.hits);
+    }
+
+    #[test]
     fn update_and_delete() {
         let tmp = temp_db_dir();
         let path = tmp.db_path("dml.cdb");
@@ -299,8 +338,14 @@ mod tests {
     fn rejects_zero_page_size() {
         let tmp = temp_db_dir();
         let path = tmp.db_path("bad-config.db");
-        let err = Database::open_with_config(&path, DatabaseConfig { page_size: 0 })
-            .expect_err("zero page size");
+        let err = Database::open_with_config(
+            &path,
+            DatabaseConfig {
+                page_size: 0,
+                buffer_pool_capacity: 8,
+            },
+        )
+        .expect_err("zero page size");
         assert!(matches!(err, Error::Internal(_)));
     }
 

@@ -1,6 +1,6 @@
 # SQL support
 
-## Status (Phase 5)
+## Status (Phase 6)
 
 | Feature | Parsed | Executed | Persistent |
 | --- | --- | --- | --- |
@@ -16,7 +16,7 @@
 - `DROP TABLE` / indexes
 - Joins, aggregates, `GROUP BY`, `HAVING`
 - Transactions / WAL
-- Buffer pool
+- Crash recovery
 
 ## Semantics notes
 
@@ -24,3 +24,4 @@
 - At most one `PRIMARY KEY` column per table.
 - `WHERE` keeps only SQL `TRUE` rows.
 - Data is stored in the database file and reloaded on `Database::open`.
+- Heap pages are cached in a buffer pool (default 64 frames).
