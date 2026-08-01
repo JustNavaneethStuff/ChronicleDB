@@ -81,6 +81,18 @@ impl<'a> Parser<'a> {
 
     fn parse_statement(&mut self) -> Result<Statement, SqlError> {
         match &self.peek().kind {
+            TokenKind::Keyword(Keyword::Explain) => {
+                self.expect_keyword(Keyword::Explain)?;
+                let inner = self.parse_statement()?;
+                match &inner {
+                    Statement::Select(_) => Ok(Statement::Explain(Box::new(inner))),
+                    _ => Err(SqlError::parse(
+                        self.source,
+                        inner.span(),
+                        "EXPLAIN currently supports SELECT statements only",
+                    )),
+                }
+            }
             TokenKind::Keyword(Keyword::Create) => self.parse_create(),
             TokenKind::Keyword(Keyword::Insert) => Ok(Statement::Insert(self.parse_insert()?)),
             TokenKind::Keyword(Keyword::Select) => {
@@ -94,7 +106,7 @@ impl<'a> Parser<'a> {
                     self.source,
                     tok.span,
                     format!(
-                        "expected CREATE, INSERT, SELECT, UPDATE, or DELETE statement, found {}",
+                        "expected CREATE, INSERT, SELECT, UPDATE, DELETE, or EXPLAIN statement, found {}",
                         tok.kind
                     ),
                 ))

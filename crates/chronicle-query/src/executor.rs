@@ -7,12 +7,12 @@ use chronicle_catalog::{
 use chronicle_common::{DataType, Error, Result, Value};
 use chronicle_index::create_empty_index;
 use chronicle_sql::{
-    ColumnDef, CreateIndexStmt, CreateTableStmt, DeleteStmt, Expr, InsertStmt, OrderDirection,
-    SelectItem, SelectStmt, Statement, TypeName, UpdateStmt,
+    ColumnDef, CreateIndexStmt, CreateTableStmt, DeleteStmt, Expr, InsertStmt, SelectStmt,
+    Statement, TypeName, UpdateStmt,
 };
 use chronicle_storage::BufferPool;
 
-use crate::eval::{compare_values, eval_constant, eval_expr, predicate_matches};
+use crate::eval::{eval_constant, eval_expr, predicate_matches};
 
 /// Result of executing one or more statements.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub fn execute_statement(
             Ok(ExecResult::Done { rows_affected: n })
         }
         Statement::Select(stmt) => execute_select(pool, catalog, stmt),
+        Statement::Explain(inner) => execute_explain(pool, catalog, inner),
         Statement::Update(stmt) => {
             let n = execute_update(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
@@ -293,71 +294,39 @@ fn execute_select(
     let table = catalog
         .table(&stmt.from.name)
         .ok_or_else(|| Error::Catalog(format!("table `{}` does not exist", stmt.from.name)))?;
-
-    let scanned = scan_table(pool, table)?;
-    let mut matched: Vec<(usize, Vec<Value>)> = Vec::new();
-    for (idx, (_rid, row)) in scanned.into_iter().enumerate() {
-        if let Some(pred) = &stmt.where_clause {
-            if !predicate_matches(pred, table, &row)? {
-                continue;
-            }
-        }
-        matched.push((idx, row));
-    }
-
-    if !stmt.order_by.is_empty() {
-        let mut keyed: Vec<(Vec<Value>, Vec<Value>)> = Vec::with_capacity(matched.len());
-        for (_, row) in matched {
-            let mut keys = Vec::with_capacity(stmt.order_by.len());
-            for order in &stmt.order_by {
-                keys.push(eval_expr(&order.expr, table, &row)?);
-            }
-            keyed.push((keys, row));
-        }
-        keyed.sort_by(|(left_keys, _), (right_keys, _)| {
-            for (order, (left_key, right_key)) in stmt
-                .order_by
-                .iter()
-                .zip(left_keys.iter().zip(right_keys.iter()))
-            {
-                let cmp = compare_sort_keys(left_key, right_key, order.direction);
-                if cmp != std::cmp::Ordering::Equal {
-                    return cmp;
-                }
-            }
-            std::cmp::Ordering::Equal
-        });
-        matched = keyed
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (_, row))| (idx, row))
-            .collect();
-    }
-
-    let offset = eval_limit_offset(stmt.offset.as_ref(), 0)?;
-    let limit = match &stmt.limit {
-        Some(expr) => Some(eval_limit_offset(Some(expr), 0)?),
-        None => None,
-    };
-
-    let sliced = matched.into_iter().skip(offset);
-    let sliced: Vec<Vec<Value>> = if let Some(limit) = limit {
-        sliced.take(limit).map(|(_, row)| row).collect()
-    } else {
-        sliced.map(|(_, row)| row).collect()
-    };
-
-    let (columns, projectors) = plan_projection(table, &stmt.items)?;
-    let mut rows = Vec::with_capacity(sliced.len());
-    for row in sliced {
-        let mut out = Vec::with_capacity(projectors.len());
-        for projector in &projectors {
-            out.push(projector.eval(table, &row)?);
-        }
-        rows.push(out);
-    }
-
+    let logical = crate::plan::build_logical_select(table, stmt)?;
+    let physical = crate::plan::optimize(table, &logical)?;
+    let (columns, rows) = crate::execute::execute_plan(pool, catalog, &physical)?;
     Ok(ExecResult::Rows { columns, rows })
+}
+
+fn execute_explain(
+    pool: &mut BufferPool,
+    catalog: &Catalog,
+    statement: &Statement,
+) -> Result<ExecResult> {
+    let Statement::Select(stmt) = statement else {
+        return Err(Error::Query(
+            "EXPLAIN currently supports SELECT statements only".to_owned(),
+        ));
+    };
+    let table = catalog
+        .table(&stmt.from.name)
+        .ok_or_else(|| Error::Catalog(format!("table `{}` does not exist", stmt.from.name)))?;
+    let logical = crate::plan::build_logical_select(table, stmt)?;
+    let physical = crate::plan::optimize(table, &logical)?;
+    let mut text = String::from("Logical plan:\n");
+    text.push_str(&logical.explain());
+    text.push_str("Physical plan:\n");
+    text.push_str(&crate::plan::explain_physical(&physical));
+    let _ = pool; // EXPLAIN does not read rows.
+    Ok(ExecResult::Rows {
+        columns: vec!["QUERY PLAN".to_owned()],
+        rows: text
+            .lines()
+            .map(|line| vec![Value::Text(line.to_owned())])
+            .collect(),
+    })
 }
 
 fn execute_update(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &UpdateStmt) -> Result<u64> {
@@ -472,100 +441,6 @@ fn execute_delete(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &DeleteStm
     Ok(u64::try_from(targets.len()).unwrap_or(u64::MAX))
 }
 
-fn compare_sort_keys(left: &Value, right: &Value, direction: OrderDirection) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let cmp = match (left.is_null(), right.is_null()) {
-        (true, true) => Ordering::Equal,
-        (true, false) => Ordering::Greater,
-        (false, true) => Ordering::Less,
-        (false, false) => compare_values(left, right).unwrap_or(Ordering::Equal),
-    };
-    match direction {
-        OrderDirection::Asc => cmp,
-        OrderDirection::Desc => cmp.reverse(),
-    }
-}
-
-fn eval_limit_offset(expr: Option<&Expr>, default: usize) -> Result<usize> {
-    let Some(expr) = expr else {
-        return Ok(default);
-    };
-    match eval_constant(expr)? {
-        Value::Integer(v) if v >= 0 => usize::try_from(v)
-            .map_err(|_| Error::Query(format!("LIMIT/OFFSET value {v} is too large"))),
-        Value::Integer(v) => Err(Error::Query(format!(
-            "LIMIT/OFFSET must be non-negative, found {v}"
-        ))),
-        other => Err(Error::Query(format!(
-            "LIMIT/OFFSET must be an integer, found {other}"
-        ))),
-    }
-}
-
-enum Projector {
-    Column(usize),
-    Expr(Expr),
-}
-
-impl Projector {
-    fn eval(&self, table: &Table, row: &[Value]) -> Result<Value> {
-        match self {
-            Self::Column(idx) => row
-                .get(*idx)
-                .cloned()
-                .ok_or_else(|| Error::Internal(format!("missing column {idx}"))),
-            Self::Expr(expr) => eval_expr(expr, table, row),
-        }
-    }
-}
-
-fn plan_projection(table: &Table, items: &[SelectItem]) -> Result<(Vec<String>, Vec<Projector>)> {
-    let mut columns = Vec::new();
-    let mut projectors = Vec::new();
-
-    for item in items {
-        match item {
-            SelectItem::Wildcard { .. } => {
-                for (idx, column) in table.columns.iter().enumerate() {
-                    columns.push(column.name.clone());
-                    projectors.push(Projector::Column(idx));
-                }
-            }
-            SelectItem::Expr { expr, alias } => {
-                let name = alias
-                    .as_ref()
-                    .map_or_else(|| default_select_name(expr), |a| a.name.clone());
-                columns.push(name);
-                if let Expr::Ident(ident) = expr {
-                    if let Some(idx) = table.column_index(&ident.name) {
-                        projectors.push(Projector::Column(idx));
-                        continue;
-                    }
-                }
-                projectors.push(Projector::Expr(expr.clone()));
-            }
-        }
-    }
-
-    if columns.is_empty() {
-        return Err(Error::Query(
-            "SELECT list must project at least one column".to_owned(),
-        ));
-    }
-
-    Ok((columns, projectors))
-}
-
-fn default_select_name(expr: &Expr) -> String {
-    match expr {
-        Expr::Ident(ident) => ident.name.clone(),
-        Expr::Qualified {
-            qualifier, name, ..
-        } => format!("{}.{}", qualifier.name, name.name),
-        _ => "?column?".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use chronicle_sql::parse;
@@ -643,5 +518,32 @@ mod tests {
             panic!("rows");
         };
         assert_eq!(rows, vec![vec![Value::Integer(2)]]);
+    }
+
+    #[test]
+    fn explain_uses_index_lookup_for_pk_equality() {
+        let (_dir, mut pool, mut catalog) = open_temp();
+        for sql in [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+            "INSERT INTO t VALUES (1, 'a'), (2, 'b');",
+        ] {
+            let script = parse(sql).unwrap();
+            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
+        }
+        let script = parse("EXPLAIN SELECT name FROM t WHERE id = 1;").unwrap();
+        let ExecResult::Rows { rows, .. } =
+            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap()
+        else {
+            panic!("rows");
+        };
+        let text: String = rows
+            .iter()
+            .map(|r| match &r[0] {
+                Value::Text(s) => s.as_str(),
+                _ => "",
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("IndexLookup"), "{text}");
     }
 }

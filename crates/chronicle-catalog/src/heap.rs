@@ -31,6 +31,24 @@ pub fn scan_table(pool: &mut BufferPool, table: &Table) -> Result<Vec<(RecordId,
     Ok(out)
 }
 
+/// Fetches a single live row by record id.
+///
+/// # Errors
+///
+/// Returns storage or codec errors when the slot is missing or deleted.
+pub fn fetch_row(pool: &mut BufferPool, rid: RecordId) -> Result<Row> {
+    let frame = pool.pin(rid.page_id)?;
+    let result = {
+        let page = pool.get_page(frame)?;
+        let bytes = page
+            .get(rid.slot_id)
+            .map_err(|_| Error::Storage(format!("record {rid} is missing or deleted")))?;
+        decode_row(bytes)
+    };
+    pool.unpin(frame)?;
+    result
+}
+
 /// Inserts a row into the table heap, allocating a new page when needed.
 ///
 /// # Errors

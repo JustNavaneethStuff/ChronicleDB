@@ -174,6 +174,8 @@ pub enum Keyword {
     Unique,
     /// `ON`
     On,
+    /// `EXPLAIN`
+    Explain,
 }
 
 impl Keyword {
@@ -215,6 +217,7 @@ impl Keyword {
             Self::Index => "INDEX",
             Self::Unique => "UNIQUE",
             Self::On => "ON",
+            Self::Explain => "EXPLAIN",
         }
     }
 
@@ -256,6 +259,7 @@ impl Keyword {
             "INDEX" => Some(Self::Index),
             "UNIQUE" => Some(Self::Unique),
             "ON" => Some(Self::On),
+            "EXPLAIN" => Some(Self::Explain),
             _ => None,
         }
     }

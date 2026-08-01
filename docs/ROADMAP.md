@@ -46,15 +46,16 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Pin/unpin, dirty tracking, LRU, metrics
 - [x] Heap and catalog I/O through the pool
 
-## Phase 7 — B+ tree indexes (current)
+## Phase 7 — B+ tree indexes
 
 - [x] Persistent unique indexes, splits, range scans
 - [x] Auto PK index + `CREATE [UNIQUE] INDEX`
 - [x] Index maintenance on INSERT/UPDATE/DELETE
 
-## Phase 8 — Query planning and optimization
+## Phase 8 — Query planning and optimization (current)
 
-- Logical/physical plans, iterator execution, `EXPLAIN`
+- [x] Logical/physical plans, iterator execution, `EXPLAIN`
+- [x] IndexLookup / IndexRange access paths for simple predicates
 
 ## Phase 9 — Transactions and locking
 

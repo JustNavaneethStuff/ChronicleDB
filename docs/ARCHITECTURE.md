@@ -77,4 +77,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–7 are live: SQL, persistent heaps, buffer pool, and B+ tree indexes. Phase 8 adds query planning. See [ROADMAP.md](ROADMAP.md).
+Phases 1–8 are live: SQL, persistence, buffer pool, B+ trees, and query planning with `EXPLAIN`. Phase 9 adds transactions. See [ROADMAP.md](ROADMAP.md).
