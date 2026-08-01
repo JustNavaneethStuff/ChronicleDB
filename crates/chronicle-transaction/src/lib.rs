@@ -1,24 +1,20 @@
-//! Transactions, locking, write-ahead logging, and recovery.
+//! Transactions and table-level locking for ChronicleDB.
 //!
-//! Implementation begins in Phases 9–10.
+//! Phase 9 adds `BEGIN` / `COMMIT` / `ROLLBACK` and a lock manager. Write-ahead
+//! logging and crash recovery arrive in Phase 10 — do not claim full ACID yet.
 
 #![forbid(unsafe_code)]
 
-use chronicle_common::Error;
+mod lock;
+mod manager;
 
-/// Placeholder until transactions are implemented.
+pub use lock::{LockManager, LockMode};
+pub use manager::TransactionManager;
+
+/// Status string for diagnostics and tests.
 #[must_use]
 pub fn phase_status() -> &'static str {
-    "chronicle-transaction: Phase 9 pending"
-}
-
-/// Reserved hook for future transaction begin.
-///
-/// # Errors
-///
-/// Always returns [`Error::NotImplemented`] in Phase 1.
-pub fn begin_placeholder() -> chronicle_common::Result<()> {
-    Err(Error::NotImplemented("transactions"))
+    "chronicle-transaction: Phase 9 transactions and table locks"
 }
 
 #[cfg(test)]

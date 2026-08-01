@@ -46,6 +46,7 @@ flowchart BT
   catalog --> common
   index --> common
   query --> common
+  query --> txn
   txn --> common
   db --> common
   db --> sql
@@ -57,7 +58,7 @@ flowchart BT
   cli --> db
 ```
 
-Phase 1 keeps intermediate crates as skeletons depending only on `chronicle-common`. Later phases add edges such as `catalog → storage`, `index → storage`, and `query → sql/catalog/index/storage` without introducing cycles.
+Phase 1 keeps intermediate crates as skeletons depending only on `chronicle-common`. Later phases add edges such as `catalog → storage`, `index → storage`, `query → sql/catalog/index/storage/transaction` without introducing cycles.
 
 ## Public API boundary
 
@@ -77,4 +78,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–8 are live: SQL, persistence, buffer pool, B+ trees, and query planning with `EXPLAIN`. Phase 9 adds transactions. See [ROADMAP.md](ROADMAP.md).
+Phases 1–9 are live: SQL, persistence, buffer pool, B+ trees, query planning with `EXPLAIN`, and transactions with table-level locks. Phase 10 adds WAL/recovery. See [ROADMAP.md](ROADMAP.md).

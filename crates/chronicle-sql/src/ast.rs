@@ -29,6 +29,12 @@ pub enum Statement {
     Update(UpdateStmt),
     /// `DELETE FROM ...`
     Delete(DeleteStmt),
+    /// `BEGIN [TRANSACTION]`
+    Begin(BeginStmt),
+    /// `COMMIT [TRANSACTION]`
+    Commit(CommitStmt),
+    /// `ROLLBACK [TRANSACTION]`
+    Rollback(RollbackStmt),
 }
 
 impl Statement {
@@ -43,8 +49,32 @@ impl Statement {
             Self::Explain(s) => s.span(),
             Self::Update(s) => s.span,
             Self::Delete(s) => s.span,
+            Self::Begin(s) => s.span,
+            Self::Commit(s) => s.span,
+            Self::Rollback(s) => s.span,
         }
     }
+}
+
+/// `BEGIN [TRANSACTION]`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeginStmt {
+    /// Statement span.
+    pub span: Span,
+}
+
+/// `COMMIT [TRANSACTION]`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStmt {
+    /// Statement span.
+    pub span: Span,
+}
+
+/// `ROLLBACK [TRANSACTION]`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollbackStmt {
+    /// Statement span.
+    pub span: Span,
 }
 
 /// Identifier with preserved spelling and source span.

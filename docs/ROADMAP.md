@@ -52,14 +52,14 @@ Development proceeds in independently reviewable phases. The workspace must rema
 - [x] Auto PK index + `CREATE [UNIQUE] INDEX`
 - [x] Index maintenance on INSERT/UPDATE/DELETE
 
-## Phase 8 — Query planning and optimization (current)
+## Phase 8 — Query planning and optimization
 
 - [x] Logical/physical plans, iterator execution, `EXPLAIN`
 - [x] IndexLookup / IndexRange access paths for simple predicates
 
-## Phase 9 — Transactions and locking
+## Phase 9 — Transactions and locking (current)
 
-- Begin/commit/rollback, table-level locks
+- [x] Begin/commit/rollback, table-level locks
 
 ## Phase 10 — WAL and recovery
 

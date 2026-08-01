@@ -176,6 +176,14 @@ pub enum Keyword {
     On,
     /// `EXPLAIN`
     Explain,
+    /// `BEGIN`
+    Begin,
+    /// `COMMIT`
+    Commit,
+    /// `ROLLBACK`
+    Rollback,
+    /// `TRANSACTION`
+    Transaction,
 }
 
 impl Keyword {
@@ -218,6 +226,10 @@ impl Keyword {
             Self::Unique => "UNIQUE",
             Self::On => "ON",
             Self::Explain => "EXPLAIN",
+            Self::Begin => "BEGIN",
+            Self::Commit => "COMMIT",
+            Self::Rollback => "ROLLBACK",
+            Self::Transaction => "TRANSACTION",
         }
     }
 
@@ -260,6 +272,10 @@ impl Keyword {
             "UNIQUE" => Some(Self::Unique),
             "ON" => Some(Self::On),
             "EXPLAIN" => Some(Self::Explain),
+            "BEGIN" => Some(Self::Begin),
+            "COMMIT" => Some(Self::Commit),
+            "ROLLBACK" => Some(Self::Rollback),
+            "TRANSACTION" => Some(Self::Transaction),
             _ => None,
         }
     }

@@ -76,3 +76,10 @@
 - **Context:** Direct heap-scan SELECT hid access-path choices and made EXPLAIN impossible.
 - **Decision:** Build a logical tree (`Scan`/`Filter`/`Sort`/`Limit`/`Project`), optimize to physical operators including `IndexLookup`/`IndexRange` for simple indexed predicates, execute via volcano-style `next_tuple` iterators, and expose trees through `EXPLAIN SELECT`.
 - **Consequences:** Clear teaching pipeline; residual filters keep results correct when bounds are inclusive-only; no cost-based optimization yet.
+
+## ADR-0012: Table locks before WAL
+
+- **Status:** Accepted (Phase 9)
+- **Context:** Need `BEGIN`/`COMMIT`/`ROLLBACK` and concurrency teaching without crash recovery yet.
+- **Decision:** One open transaction per `Database`, table-level Shared/Exclusive locks, catalog snapshot + buffer-pool dirty retention for rollback, sync only on commit/autocommit success. Defer WAL to Phase 10.
+- **Consequences:** Correct rollback for process-local failures; no crash safety; dirty pages stay pinned in the pool until commit.

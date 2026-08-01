@@ -1,7 +1,7 @@
 //! Public library API for ChronicleDB.
 //!
-//! Phase 6 routes heap page access through a fixed-capacity buffer pool with
-//! pin/unpin, dirty tracking, and LRU eviction.
+//! Phase 9 adds `BEGIN` / `COMMIT` / `ROLLBACK` and table-level locks on top of
+//! the buffer pool persistence path from earlier phases.
 
 #![forbid(unsafe_code)]
 
@@ -11,6 +11,7 @@ use chronicle_catalog::{load_catalog, Catalog};
 use chronicle_query::{execute_statement, ExecResult};
 use chronicle_sql::{parse_sql, Statement};
 use chronicle_storage::{BufferPool, FileManager};
+use chronicle_transaction::TransactionManager;
 use tracing::{debug, info};
 
 pub use chronicle_common::{
@@ -88,6 +89,9 @@ pub struct Database {
     config: DatabaseConfig,
     pool: BufferPool,
     catalog: Catalog,
+    txns: TransactionManager,
+    /// Catalog clone taken at the start of the open transaction (for rollback).
+    catalog_snapshot: Option<Catalog>,
 }
 
 impl Database {
@@ -146,6 +150,8 @@ impl Database {
             config,
             pool,
             catalog,
+            txns: TransactionManager::new(),
+            catalog_snapshot: None,
         })
     }
 
@@ -195,7 +201,13 @@ impl Database {
 
         let mut last = ExecResult::Done { rows_affected: 0 };
         for statement in &script.statements {
-            last = execute_statement(&mut self.pool, &mut self.catalog, statement)?;
+            last = execute_statement(
+                &mut self.pool,
+                &mut self.catalog,
+                &mut self.txns,
+                &mut self.catalog_snapshot,
+                statement,
+            )?;
         }
         Ok(map_exec_result(last))
     }
@@ -212,7 +224,13 @@ impl Database {
         match script.statements.as_slice() {
             [] => Err(Error::Sql("expected a SQL statement".to_owned())),
             [Statement::Select(_)] => {
-                match execute_statement(&mut self.pool, &mut self.catalog, &script.statements[0])? {
+                match execute_statement(
+                    &mut self.pool,
+                    &mut self.catalog,
+                    &mut self.txns,
+                    &mut self.catalog_snapshot,
+                    &script.statements[0],
+                )? {
                     ExecResult::Rows { columns, rows } => Ok(QueryResult { columns, rows }),
                     ExecResult::Done { .. } => Err(Error::Internal(
                         "SELECT produced a non-row result".to_owned(),
@@ -257,6 +275,9 @@ fn statement_kind(statement: &Statement) -> &'static str {
         Statement::Explain(_) => "EXPLAIN",
         Statement::Update(_) => "UPDATE",
         Statement::Delete(_) => "DELETE",
+        Statement::Begin(_) => "BEGIN",
+        Statement::Commit(_) => "COMMIT",
+        Statement::Rollback(_) => "ROLLBACK",
     }
 }
 
@@ -358,5 +379,40 @@ mod tests {
         let mut db = Database::open(&path).expect("open");
         let err = db.execute("SELEKT * FROM t").expect_err("bad sql");
         assert!(matches!(err, Error::Sql(_)));
+    }
+
+    #[test]
+    fn begin_rollback_discards_inserts() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("txn.cdb");
+        let mut db = Database::open(&path).unwrap();
+        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+            .unwrap();
+        db.execute("BEGIN;").unwrap();
+        db.execute("INSERT INTO t VALUES (1, 'a');").unwrap();
+        db.execute("ROLLBACK;").unwrap();
+        let result = db.query("SELECT id FROM t;").unwrap();
+        assert!(result.rows.is_empty());
+    }
+
+    #[test]
+    fn begin_commit_persists_inserts() {
+        let tmp = temp_db_dir();
+        let path = tmp.db_path("txn-commit.cdb");
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+                .unwrap();
+            db.execute("BEGIN TRANSACTION;").unwrap();
+            db.execute("INSERT INTO t VALUES (1, 'a');").unwrap();
+            db.execute("COMMIT TRANSACTION;").unwrap();
+            db.close().unwrap();
+        }
+        let mut db = Database::open(&path).unwrap();
+        let result = db.query("SELECT id, name FROM t;").unwrap();
+        assert_eq!(
+            result.rows,
+            vec![vec![Value::Integer(1), Value::Text("a".into())]]
+        );
     }
 }

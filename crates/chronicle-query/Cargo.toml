@@ -14,6 +14,7 @@ chronicle-sql = { workspace = true }
 chronicle-catalog = { workspace = true }
 chronicle-storage = { workspace = true }
 chronicle-index = { workspace = true }
+chronicle-transaction = { workspace = true }
 
 [dev-dependencies]
 chronicle-test-support = { workspace = true }

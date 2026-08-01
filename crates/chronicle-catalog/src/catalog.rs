@@ -10,7 +10,7 @@ use crate::name::{lookup_key, names_eq};
 use crate::table::Table;
 
 /// Catalog of tables (schema metadata + heap page lists).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Catalog {
     next_table_id: u64,
     next_column_id: u64,

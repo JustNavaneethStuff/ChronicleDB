@@ -1,7 +1,7 @@
 //! Query planning and execution for ChronicleDB.
 //!
-//! Phase 8 introduces logical/physical plans, volcano-style iterators, index
-//! access paths, and `EXPLAIN`.
+//! Phase 8 introduced logical/physical plans and `EXPLAIN`. Phase 9 wraps
+//! statement execution in transactions with table-level locks.
 
 #![forbid(unsafe_code)]
 

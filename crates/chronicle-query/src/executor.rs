@@ -11,6 +11,7 @@ use chronicle_sql::{
     Statement, TypeName, UpdateStmt,
 };
 use chronicle_storage::BufferPool;
+use chronicle_transaction::{LockMode, TransactionManager};
 
 use crate::eval::{eval_constant, eval_expr, predicate_matches};
 
@@ -31,12 +32,162 @@ pub enum ExecResult {
     },
 }
 
-/// Executes a single statement against the catalog and heap store.
+/// Executes a single statement against the catalog, heap store, and txn manager.
+///
+/// Autocommit statements open a short-lived transaction, sync on success, and
+/// roll back on failure. Explicit `BEGIN` ... `COMMIT` / `ROLLBACK` defer sync
+/// until commit and restore catalog + buffer pages on rollback.
 ///
 /// # Errors
 ///
-/// Returns catalog, constraint, query, or storage errors.
+/// Returns catalog, constraint, query, transaction, or storage errors.
 pub fn execute_statement(
+    pool: &mut BufferPool,
+    catalog: &mut Catalog,
+    txns: &mut TransactionManager,
+    catalog_snapshot: &mut Option<Catalog>,
+    statement: &Statement,
+) -> Result<ExecResult> {
+    match statement {
+        Statement::Begin(_) => {
+            begin_transaction(pool, catalog, txns, catalog_snapshot)?;
+            return Ok(ExecResult::Done { rows_affected: 0 });
+        }
+        Statement::Commit(_) => {
+            commit_transaction(pool, txns, catalog_snapshot)?;
+            return Ok(ExecResult::Done { rows_affected: 0 });
+        }
+        Statement::Rollback(_) => {
+            rollback_transaction(pool, catalog, txns, catalog_snapshot)?;
+            return Ok(ExecResult::Done { rows_affected: 0 });
+        }
+        _ => {}
+    }
+
+    let (_, autocommit) = txns.ensure_open()?;
+    if autocommit {
+        if let Err(err) = start_work(pool, catalog, catalog_snapshot) {
+            let _ = txns.rollback();
+            return Err(err);
+        }
+    }
+
+    let result = (|| {
+        acquire_locks(txns, statement)?;
+        execute_body(pool, catalog, statement)
+    })();
+
+    match result {
+        Ok(value) if autocommit => match finish_autocommit(pool, txns, catalog_snapshot) {
+            Ok(()) => Ok(value),
+            Err(err) => {
+                let _ = rollback_transaction(pool, catalog, txns, catalog_snapshot);
+                Err(err)
+            }
+        },
+        Ok(value) => Ok(value),
+        Err(err) => {
+            let _ = rollback_transaction(pool, catalog, txns, catalog_snapshot);
+            Err(err)
+        }
+    }
+}
+
+fn begin_transaction(
+    pool: &mut BufferPool,
+    catalog: &Catalog,
+    txns: &mut TransactionManager,
+    catalog_snapshot: &mut Option<Catalog>,
+) -> Result<()> {
+    if txns.is_open() {
+        return Err(Error::Transaction(
+            "a transaction is already in progress".to_owned(),
+        ));
+    }
+    start_work(pool, catalog, catalog_snapshot)?;
+    if let Err(err) = txns.begin() {
+        let _ = pool.abort_transaction_work();
+        *catalog_snapshot = None;
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn commit_transaction(
+    pool: &mut BufferPool,
+    txns: &mut TransactionManager,
+    catalog_snapshot: &mut Option<Catalog>,
+) -> Result<()> {
+    if !txns.is_open() {
+        return Err(Error::Transaction("no transaction in progress".to_owned()));
+    }
+    pool.sync()?;
+    pool.end_transaction_work();
+    *catalog_snapshot = None;
+    txns.commit()?;
+    Ok(())
+}
+
+fn rollback_transaction(
+    pool: &mut BufferPool,
+    catalog: &mut Catalog,
+    txns: &mut TransactionManager,
+    catalog_snapshot: &mut Option<Catalog>,
+) -> Result<()> {
+    if !txns.is_open() {
+        return Err(Error::Transaction("no transaction in progress".to_owned()));
+    }
+    if let Some(snapshot) = catalog_snapshot.take() {
+        *catalog = snapshot;
+    }
+    pool.abort_transaction_work()?;
+    txns.rollback()?;
+    Ok(())
+}
+
+fn start_work(
+    pool: &mut BufferPool,
+    catalog: &Catalog,
+    catalog_snapshot: &mut Option<Catalog>,
+) -> Result<()> {
+    pool.sync()?;
+    *catalog_snapshot = Some(catalog.clone());
+    pool.begin_transaction_work()?;
+    Ok(())
+}
+
+fn finish_autocommit(
+    pool: &mut BufferPool,
+    txns: &mut TransactionManager,
+    catalog_snapshot: &mut Option<Catalog>,
+) -> Result<()> {
+    pool.sync()?;
+    pool.end_transaction_work();
+    *catalog_snapshot = None;
+    txns.commit()?;
+    Ok(())
+}
+
+fn acquire_locks(txns: &mut TransactionManager, statement: &Statement) -> Result<()> {
+    match statement {
+        Statement::CreateTable(stmt) => txns.lock_table(&stmt.name.name, LockMode::Exclusive),
+        Statement::CreateIndex(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
+        Statement::Insert(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
+        Statement::Update(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
+        Statement::Delete(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
+        Statement::Select(stmt) => txns.lock_table(&stmt.from.name, LockMode::Shared),
+        Statement::Explain(inner) => {
+            if let Statement::Select(stmt) = inner.as_ref() {
+                txns.lock_table(&stmt.from.name, LockMode::Shared)
+            } else {
+                Ok(())
+            }
+        }
+        Statement::Begin(_) | Statement::Commit(_) | Statement::Rollback(_) => Ok(()),
+    }
+}
+
+fn execute_body(
     pool: &mut BufferPool,
     catalog: &mut Catalog,
     statement: &Statement,
@@ -64,6 +215,9 @@ pub fn execute_statement(
             let n = execute_delete(pool, catalog, stmt)?;
             Ok(ExecResult::Done { rows_affected: n })
         }
+        Statement::Begin(_) | Statement::Commit(_) | Statement::Rollback(_) => Err(
+            Error::Internal("transaction control should be handled before execute_body".to_owned()),
+        ),
     }
 }
 
@@ -94,7 +248,6 @@ fn execute_create_table(
     }
 
     save_catalog(pool, catalog)?;
-    pool.sync()?;
     Ok(())
 }
 
@@ -160,7 +313,6 @@ fn execute_create_index(
     };
     catalog.add_index(&table_name, index)?;
     save_catalog(pool, catalog)?;
-    pool.sync()?;
     Ok(())
 }
 
@@ -247,7 +399,6 @@ fn execute_insert(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &InsertStm
     if pages_changed {
         save_catalog(pool, catalog)?;
     }
-    pool.sync()?;
     Ok(inserted)
 }
 
@@ -404,7 +555,6 @@ fn execute_update(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &UpdateStm
     if pages_changed {
         save_catalog(pool, catalog)?;
     }
-    pool.sync()?;
     Ok(updated)
 }
 
@@ -437,7 +587,6 @@ fn execute_delete(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &DeleteStm
     if has_indexes {
         save_catalog(pool, catalog)?;
     }
-    pool.sync()?;
     Ok(u64::try_from(targets.len()).unwrap_or(u64::MAX))
 }
 
@@ -445,6 +594,7 @@ fn execute_delete(pool: &mut BufferPool, catalog: &mut Catalog, stmt: &DeleteStm
 mod tests {
     use chronicle_sql::parse;
     use chronicle_storage::{BufferPool, FileManager};
+    use chronicle_transaction::TransactionManager;
     use tempfile::TempDir;
 
     use super::*;
@@ -458,11 +608,28 @@ mod tests {
         BufferPool::new(file, 8).unwrap()
     }
 
-    fn open_temp() -> (TempDir, BufferPool, Catalog) {
+    fn open_temp() -> (
+        TempDir,
+        BufferPool,
+        Catalog,
+        TransactionManager,
+        Option<Catalog>,
+    ) {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("phase5.cdb");
+        let path = dir.path().join("phase9.cdb");
         let pool = open_pool(&path, 256);
-        (dir, pool, Catalog::new())
+        (dir, pool, Catalog::new(), TransactionManager::new(), None)
+    }
+
+    fn exec(
+        pool: &mut BufferPool,
+        catalog: &mut Catalog,
+        txns: &mut TransactionManager,
+        snap: &mut Option<Catalog>,
+        sql: &str,
+    ) -> ExecResult {
+        let script = parse(sql).unwrap();
+        execute_statement(pool, catalog, txns, snap, &script.statements[0]).unwrap()
     }
 
     #[test]
@@ -472,13 +639,22 @@ mod tests {
         {
             let mut pool = open_pool(&path, 512);
             let mut catalog = Catalog::new();
+            let mut txns = TransactionManager::new();
+            let mut snap = None;
             for sql in [
                 "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, active BOOLEAN NOT NULL);",
                 "INSERT INTO users VALUES (1, 'Asha', true), (2, 'Bea', false);",
                 "UPDATE users SET active = false WHERE id = 1;",
             ] {
                 let script = parse(sql).unwrap();
-                execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
+                execute_statement(
+                    &mut pool,
+                    &mut catalog,
+                    &mut txns,
+                    &mut snap,
+                    &script.statements[0],
+                )
+                .unwrap();
             }
         }
 
@@ -486,7 +662,16 @@ mod tests {
         let catalog = chronicle_catalog::load_catalog(&mut pool).unwrap();
         let script = parse("SELECT name FROM users WHERE active = false ORDER BY name;").unwrap();
         let mut catalog = catalog;
-        let result = execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
+        let mut txns = TransactionManager::new();
+        let mut snap = None;
+        let result = execute_statement(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            &script.statements[0],
+        )
+        .unwrap();
         let ExecResult::Rows { columns, rows } = result else {
             panic!("rows");
         };
@@ -502,19 +687,21 @@ mod tests {
 
     #[test]
     fn delete_rows() {
-        let (_dir, mut pool, mut catalog) = open_temp();
+        let (_dir, mut pool, mut catalog, mut txns, mut snap) = open_temp();
         for sql in [
             "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
             "INSERT INTO t VALUES (1, 'a'), (2, 'b');",
             "DELETE FROM t WHERE id = 1;",
         ] {
-            let script = parse(sql).unwrap();
-            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
+            exec(&mut pool, &mut catalog, &mut txns, &mut snap, sql);
         }
-        let script = parse("SELECT id FROM t;").unwrap();
-        let ExecResult::Rows { rows, .. } =
-            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap()
-        else {
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "SELECT id FROM t;",
+        ) else {
             panic!("rows");
         };
         assert_eq!(rows, vec![vec![Value::Integer(2)]]);
@@ -522,18 +709,20 @@ mod tests {
 
     #[test]
     fn explain_uses_index_lookup_for_pk_equality() {
-        let (_dir, mut pool, mut catalog) = open_temp();
+        let (_dir, mut pool, mut catalog, mut txns, mut snap) = open_temp();
         for sql in [
             "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
             "INSERT INTO t VALUES (1, 'a'), (2, 'b');",
         ] {
-            let script = parse(sql).unwrap();
-            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap();
+            exec(&mut pool, &mut catalog, &mut txns, &mut snap, sql);
         }
-        let script = parse("EXPLAIN SELECT name FROM t WHERE id = 1;").unwrap();
-        let ExecResult::Rows { rows, .. } =
-            execute_statement(&mut pool, &mut catalog, &script.statements[0]).unwrap()
-        else {
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "EXPLAIN SELECT name FROM t WHERE id = 1;",
+        ) else {
             panic!("rows");
         };
         let text: String = rows
@@ -545,5 +734,56 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("IndexLookup"), "{text}");
+    }
+
+    #[test]
+    fn begin_commit_persists_and_rollback_discards() {
+        let (_dir, mut pool, mut catalog, mut txns, mut snap) = open_temp();
+        exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        );
+        exec(&mut pool, &mut catalog, &mut txns, &mut snap, "BEGIN;");
+        exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "INSERT INTO t VALUES (1, 'a');",
+        );
+        exec(&mut pool, &mut catalog, &mut txns, &mut snap, "ROLLBACK;");
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "SELECT id FROM t;",
+        ) else {
+            panic!("rows");
+        };
+        assert!(rows.is_empty());
+
+        exec(&mut pool, &mut catalog, &mut txns, &mut snap, "BEGIN;");
+        exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "INSERT INTO t VALUES (1, 'a');",
+        );
+        exec(&mut pool, &mut catalog, &mut txns, &mut snap, "COMMIT;");
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            "SELECT id FROM t;",
+        ) else {
+            panic!("rows");
+        };
+        assert_eq!(rows, vec![vec![Value::Integer(1)]]);
     }
 }

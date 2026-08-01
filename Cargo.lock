@@ -135,6 +135,7 @@ dependencies = [
  "chronicle-sql",
  "chronicle-storage",
  "chronicle-test-support",
+ "chronicle-transaction",
  "tempfile",
 ]
 
