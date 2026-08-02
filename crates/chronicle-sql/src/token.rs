@@ -184,6 +184,12 @@ pub enum Keyword {
     Rollback,
     /// `TRANSACTION`
     Transaction,
+    /// `GROUP`
+    Group,
+    /// `JOIN`
+    Join,
+    /// `INNER`
+    Inner,
 }
 
 impl Keyword {
@@ -230,6 +236,9 @@ impl Keyword {
             Self::Commit => "COMMIT",
             Self::Rollback => "ROLLBACK",
             Self::Transaction => "TRANSACTION",
+            Self::Group => "GROUP",
+            Self::Join => "JOIN",
+            Self::Inner => "INNER",
         }
     }
 
@@ -276,6 +285,9 @@ impl Keyword {
             "COMMIT" => Some(Self::Commit),
             "ROLLBACK" => Some(Self::Rollback),
             "TRANSACTION" => Some(Self::Transaction),
+            "GROUP" => Some(Self::Group),
+            "JOIN" => Some(Self::Join),
+            "INNER" => Some(Self::Inner),
             _ => None,
         }
     }

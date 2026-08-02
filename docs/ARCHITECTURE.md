@@ -79,4 +79,4 @@ SQL text
 
 ## Phase status
 
-Phases 1–10 are live: SQL, persistence, buffer pool, B+ trees, query planning with `EXPLAIN`, transactions with table-level locks, and WAL redo recovery. Phase 11 adds advanced queries. See [ROADMAP.md](ROADMAP.md).
+Phases 1–11 are live: SQL, persistence, buffer pool, B+ trees, query planning with `EXPLAIN`, transactions with table-level locks, WAL redo recovery, nested-loop joins, and hash aggregates. See [ROADMAP.md](ROADMAP.md).

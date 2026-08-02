@@ -61,13 +61,15 @@ Development proceeds in independently reviewable phases. The workspace must rema
 
 - [x] Begin/commit/rollback, table-level locks
 
-## Phase 10 — WAL and recovery (current)
+## Phase 10 — WAL and recovery
 
 - [x] Log-before-data, commit flush, crash simulations
 
-## Phase 11 — Advanced queries
+## Phase 11 — Advanced queries (current)
 
-- Aggregates, `GROUP BY`, joins
+- [x] Aggregates (`COUNT` / `SUM` / `MIN` / `MAX`), `GROUP BY`
+- [x] Single `INNER JOIN ... ON` with table aliases
+- [x] Nested-loop join + hash aggregate physical operators
 
 ## Phase 12 — Hardening
 

@@ -1,6 +1,6 @@
 # SQL support
 
-## Status (Phase 10)
+## Status (Phase 11)
 
 | Feature | Parsed | Executed | Persistent |
 | --- | --- | --- | --- |
@@ -8,6 +8,10 @@
 | `CREATE [UNIQUE] INDEX` | Yes | Yes | Yes |
 | `INSERT` | Yes | Yes | Yes |
 | `SELECT` (+ WHERE/ORDER/LIMIT) | Yes | Yes | Yes |
+| `SELECT` aggregates (`COUNT`/`SUM`/`MIN`/`MAX`) | Yes | Yes | Yes |
+| `GROUP BY` | Yes | Yes | Yes |
+| `INNER JOIN ... ON` (at most one) | Yes | Yes | Yes |
+| Table aliases | Yes | Yes | Yes |
 | `EXPLAIN SELECT` | Yes | Yes | n/a |
 | `UPDATE` | Yes | Yes | Yes |
 | `DELETE` | Yes | Yes | Yes |
@@ -18,7 +22,9 @@
 
 - `DROP TABLE` / `DROP INDEX`
 - Cost-based optimization / statistics
-- Joins, aggregates, `GROUP BY`, `HAVING`
+- Outer joins, multi-join queries, comma-`FROM`
+- `AVG`, `HAVING`, nested aggregates
+- `ORDER BY` aggregate expressions without an alias
 
 ## Semantics notes
 
@@ -26,7 +32,8 @@
 - At most one `PRIMARY KEY` column per table; a unique B+ tree (`{table}_pkey`) is created automatically.
 - `CREATE INDEX` builds a single-column B+ tree and backfills existing rows.
 - Unique indexes reject duplicate (and NULL) keys.
-- Equality / range predicates on indexed columns use `IndexLookup` / `IndexRange` (see `EXPLAIN`).
+- Equality / range predicates on indexed columns use `IndexLookup` / `IndexRange` (see `EXPLAIN`) for single-table queries.
+- Joins use nested loops; aggregates use an in-memory hash table keyed by `GROUP BY` values (NULLs group together).
 - `WHERE` keeps only SQL `TRUE` rows.
 - Heap pages are cached in a buffer pool (default 64 frames).
 - Statements outside `BEGIN`…`COMMIT` autocommit; table locks are Shared for reads and Exclusive for writes. See [TRANSACTIONS.md](TRANSACTIONS.md).
