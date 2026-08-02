@@ -168,12 +168,13 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 - No leaf merges on delete; no `DROP INDEX`.
 - WAL redo uses full page images; no undo/CLR yet.
 - Catalog must fit on a single page.
-- No joins / aggregates / `DROP TABLE` yet.
+- At most one `INNER JOIN`; no outer joins, `HAVING`, or `AVG` yet.
+- No `DROP TABLE` yet.
 - Not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 11 — advanced queries**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 12 — hardening**.
 
 ## License
 

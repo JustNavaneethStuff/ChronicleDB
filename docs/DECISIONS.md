@@ -90,3 +90,10 @@
 - **Context:** Need crash recovery without inventing undo logging or page LSNs yet; Phase 9 already keeps dirty pages resident until commit.
 - **Decision:** Append-only `{db}.wal` with CRC-framed `PageImage` + `Commit` records; log dirty pages then `fsync` WAL before data flush; redo committed images on open; store checkpoint LSN in meta page tail (offset 32); truncate WAL after checkpoint. Keep snapshot rollback for live `ROLLBACK`.
 - **Consequences:** Simple teaching model and crash tests; WAL can be large for wide dirty sets; no undo/CLR or fuzzy checkpoints.
+
+## ADR-0014: Nested-loop join and hash aggregate
+
+- **Status:** Accepted (Phase 11)
+- **Context:** Need teaching-friendly multi-table queries and aggregates without a cost model or advanced join methods.
+- **Decision:** Support at most one `INNER JOIN ... ON` via nested loops; implement `COUNT`/`SUM`/`MIN`/`MAX` and `GROUP BY` with an in-memory hash aggregate; keep index pushdown for single-table filters only; defer `HAVING`, `AVG`, and outer/multi-joins.
+- **Consequences:** Clear operator pipeline in `EXPLAIN`; join/aggregate work is materializing and memory-bound; no join reordering.

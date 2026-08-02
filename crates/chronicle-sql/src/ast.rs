@@ -215,10 +215,12 @@ pub struct DeleteStmt {
 pub struct SelectStmt {
     /// Projection list.
     pub items: Vec<SelectItem>,
-    /// Source table (single-table only in Phase 2).
-    pub from: Ident,
+    /// `FROM` clause (base table plus optional joins).
+    pub from: FromClause,
     /// Optional `WHERE` predicate.
     pub where_clause: Option<Expr>,
+    /// Optional `GROUP BY` expressions.
+    pub group_by: Vec<Expr>,
     /// Optional `ORDER BY` keys.
     pub order_by: Vec<OrderBy>,
     /// Optional `LIMIT`.
@@ -227,6 +229,52 @@ pub struct SelectStmt {
     pub offset: Option<Expr>,
     /// Statement span.
     pub span: Span,
+}
+
+/// `FROM` clause with optional joins (Phase 11: at most one `INNER JOIN`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FromClause {
+    /// Leftmost table.
+    pub base: TableRef,
+    /// Zero or more joins (Phase 11 supports at most one).
+    pub joins: Vec<JoinClause>,
+}
+
+/// A table reference with optional alias.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRef {
+    /// Table name.
+    pub name: Ident,
+    /// Optional alias (`AS alias` or bare alias).
+    pub alias: Option<Ident>,
+}
+
+impl TableRef {
+    /// Name used for qualification (alias if present, otherwise table name).
+    #[must_use]
+    pub fn bind_name(&self) -> &str {
+        self.alias
+            .as_ref()
+            .map_or(self.name.name.as_str(), |a| a.name.as_str())
+    }
+}
+
+/// Join kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JoinType {
+    /// `INNER JOIN`
+    Inner,
+}
+
+/// `INNER JOIN table ON predicate`
+#[derive(Debug, Clone, PartialEq)]
+pub struct JoinClause {
+    /// Join type.
+    pub join_type: JoinType,
+    /// Right-hand table.
+    pub right: TableRef,
+    /// Join predicate.
+    pub on: Expr,
 }
 
 /// A select-list item.
@@ -310,6 +358,17 @@ pub enum Expr {
         /// Full span.
         span: Span,
     },
+    /// Function / aggregate call, e.g. `COUNT(*)` or `SUM(x)`.
+    Call {
+        /// Function name.
+        name: Ident,
+        /// Positional arguments (empty when [`Self::Call::star`] is true).
+        args: Vec<Expr>,
+        /// True for `COUNT(*)`-style star argument.
+        star: bool,
+        /// Full span.
+        span: Span,
+    },
 }
 
 impl Expr {
@@ -322,7 +381,8 @@ impl Expr {
             Self::Qualified { span, .. }
             | Self::Unary { span, .. }
             | Self::Binary { span, .. }
-            | Self::IsNull { span, .. } => *span,
+            | Self::IsNull { span, .. }
+            | Self::Call { span, .. } => *span,
         }
     }
 }

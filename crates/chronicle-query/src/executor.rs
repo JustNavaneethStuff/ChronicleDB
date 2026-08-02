@@ -187,16 +187,29 @@ fn acquire_locks(txns: &mut TransactionManager, statement: &Statement) -> Result
         Statement::Insert(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
         Statement::Update(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
         Statement::Delete(stmt) => txns.lock_table(&stmt.table.name, LockMode::Exclusive),
-        Statement::Select(stmt) => txns.lock_table(&stmt.from.name, LockMode::Shared),
+        Statement::Select(stmt) => lock_select_tables(txns, stmt),
         Statement::Explain(inner) => {
             if let Statement::Select(stmt) = inner.as_ref() {
-                txns.lock_table(&stmt.from.name, LockMode::Shared)
+                lock_select_tables(txns, stmt)
             } else {
                 Ok(())
             }
         }
         Statement::Begin(_) | Statement::Commit(_) | Statement::Rollback(_) => Ok(()),
     }
+}
+
+fn lock_select_tables(txns: &mut TransactionManager, stmt: &SelectStmt) -> Result<()> {
+    let mut names = vec![stmt.from.base.name.name.clone()];
+    for join in &stmt.from.joins {
+        names.push(join.right.name.name.clone());
+    }
+    names.sort();
+    names.dedup();
+    for name in names {
+        txns.lock_table(&name, LockMode::Shared)?;
+    }
+    Ok(())
 }
 
 fn execute_body(
@@ -454,11 +467,8 @@ fn execute_select(
     catalog: &Catalog,
     stmt: &SelectStmt,
 ) -> Result<ExecResult> {
-    let table = catalog
-        .table(&stmt.from.name)
-        .ok_or_else(|| Error::Catalog(format!("table `{}` does not exist", stmt.from.name)))?;
-    let logical = crate::plan::build_logical_select(table, stmt)?;
-    let physical = crate::plan::optimize(table, &logical)?;
+    let logical = crate::plan::build_logical_select(catalog, stmt)?;
+    let physical = crate::plan::optimize(catalog, &logical)?;
     let (columns, rows) = crate::execute::execute_plan(pool, catalog, &physical)?;
     Ok(ExecResult::Rows { columns, rows })
 }
@@ -473,11 +483,8 @@ fn execute_explain(
             "EXPLAIN currently supports SELECT statements only".to_owned(),
         ));
     };
-    let table = catalog
-        .table(&stmt.from.name)
-        .ok_or_else(|| Error::Catalog(format!("table `{}` does not exist", stmt.from.name)))?;
-    let logical = crate::plan::build_logical_select(table, stmt)?;
-    let physical = crate::plan::optimize(table, &logical)?;
+    let logical = crate::plan::build_logical_select(catalog, stmt)?;
+    let physical = crate::plan::optimize(catalog, &logical)?;
     let mut text = String::from("Logical plan:\n");
     text.push_str(&logical.explain());
     text.push_str("Physical plan:\n");
@@ -764,6 +771,114 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("IndexLookup"), "{text}");
+    }
+
+    #[test]
+    fn aggregate_count_and_group_by() {
+        let (_dir, mut pool, mut catalog, mut txns, mut snap, mut wal) = open_temp();
+        for sql in [
+            "CREATE TABLE sales (id INTEGER PRIMARY KEY, dept TEXT NOT NULL, amount INTEGER NOT NULL);",
+            "INSERT INTO sales VALUES (1, 'a', 10), (2, 'a', 5), (3, 'b', 7);",
+        ] {
+            exec(&mut pool, &mut catalog, &mut txns, &mut snap, &mut wal, sql);
+        }
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            &mut wal,
+            "SELECT COUNT(*) FROM sales;",
+        ) else {
+            panic!("rows");
+        };
+        assert_eq!(rows, vec![vec![Value::Integer(3)]]);
+
+        let ExecResult::Rows { mut rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            &mut wal,
+            "SELECT dept, COUNT(*) AS n, SUM(amount) FROM sales GROUP BY dept;",
+        ) else {
+            panic!("rows");
+        };
+        rows.sort_by(|a, b| match (&a[0], &b[0]) {
+            (Value::Text(x), Value::Text(y)) => x.cmp(y),
+            _ => std::cmp::Ordering::Equal,
+        });
+        assert_eq!(
+            rows,
+            vec![
+                vec![
+                    Value::Text("a".into()),
+                    Value::Integer(2),
+                    Value::Integer(15)
+                ],
+                vec![
+                    Value::Text("b".into()),
+                    Value::Integer(1),
+                    Value::Integer(7)
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn inner_join_and_grouped_sum() {
+        let (_dir, mut pool, mut catalog, mut txns, mut snap, mut wal) = open_temp();
+        for sql in [
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT NOT NULL);",
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, amount INTEGER NOT NULL);",
+            "INSERT INTO orders VALUES (1, 'Asha'), (2, 'Bea');",
+            "INSERT INTO items VALUES (10, 1, 3), (11, 1, 4), (12, 2, 9);",
+        ] {
+            exec(&mut pool, &mut catalog, &mut txns, &mut snap, &mut wal, sql);
+        }
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            &mut wal,
+            "SELECT o.customer, i.amount
+             FROM orders o
+             INNER JOIN items i ON o.id = i.order_id
+             ORDER BY o.customer, i.amount;",
+        ) else {
+            panic!("rows");
+        };
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Text("Asha".into()), Value::Integer(3)],
+                vec![Value::Text("Asha".into()), Value::Integer(4)],
+                vec![Value::Text("Bea".into()), Value::Integer(9)],
+            ]
+        );
+
+        let ExecResult::Rows { rows: grouped, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            &mut wal,
+            "SELECT o.customer, SUM(i.amount) AS total
+             FROM orders o
+             JOIN items i ON o.id = i.order_id
+             GROUP BY o.customer
+             ORDER BY o.customer;",
+        ) else {
+            panic!("rows");
+        };
+        assert_eq!(
+            grouped,
+            vec![
+                vec![Value::Text("Asha".into()), Value::Integer(7)],
+                vec![Value::Text("Bea".into()), Value::Integer(9)],
+            ]
+        );
     }
 
     #[test]

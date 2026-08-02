@@ -4,8 +4,9 @@
 
 use crate::ast::{
     Assignment, BeginStmt, BinaryOp, ColumnDef, CommitStmt, CreateIndexStmt, CreateTableStmt,
-    DeleteStmt, Expr, Ident, InsertStmt, Literal, OrderBy, OrderDirection, RollbackStmt, Script,
-    SelectItem, SelectStmt, Statement, TypeName, UnaryOp, UpdateStmt,
+    DeleteStmt, Expr, FromClause, Ident, InsertStmt, JoinClause, JoinType, Literal, OrderBy,
+    OrderDirection, RollbackStmt, Script, SelectItem, SelectStmt, Statement, TableRef, TypeName,
+    UnaryOp, UpdateStmt,
 };
 use crate::error::SqlError;
 use crate::lexer;
@@ -393,12 +394,19 @@ impl<'a> Parser<'a> {
         self.expect_keyword(Keyword::Select)?;
         let items = self.parse_select_items()?;
         self.expect_keyword(Keyword::From)?;
-        let from = self.expect_ident("expected table name after FROM")?;
+        let from = self.parse_from_clause()?;
 
         let where_clause = if self.eat_keyword(Keyword::Where) {
             Some(self.parse_expr()?)
         } else {
             None
+        };
+
+        let group_by = if self.eat_keyword(Keyword::Group) {
+            self.expect_keyword(Keyword::By)?;
+            self.parse_expr_list()?
+        } else {
+            Vec::new()
         };
 
         let order_by = if self.eat_keyword(Keyword::Order) {
@@ -425,10 +433,87 @@ impl<'a> Parser<'a> {
             items,
             from,
             where_clause,
+            group_by,
             order_by,
             limit,
             offset,
             span: start.merge(end),
+        })
+    }
+
+    fn parse_from_clause(&mut self) -> Result<FromClause, SqlError> {
+        let base = self.parse_table_ref()?;
+        let mut joins = Vec::new();
+        while self.check_keyword(Keyword::Inner) || self.check_keyword(Keyword::Join) {
+            if !joins.is_empty() {
+                let tok = self.peek().clone();
+                return Err(SqlError::parse(
+                    self.source,
+                    tok.span,
+                    "Phase 11 supports at most one INNER JOIN",
+                ));
+            }
+            let _ = self.eat_keyword(Keyword::Inner);
+            self.expect_keyword(Keyword::Join)?;
+            let right = self.parse_table_ref()?;
+            self.expect_keyword(Keyword::On)?;
+            let on = self.parse_expr()?;
+            joins.push(JoinClause {
+                join_type: JoinType::Inner,
+                right,
+                on,
+            });
+        }
+        Ok(FromClause { base, joins })
+    }
+
+    fn parse_table_ref(&mut self) -> Result<TableRef, SqlError> {
+        let name = self.expect_ident("expected table name")?;
+        let alias = if self.eat_keyword(Keyword::As) {
+            Some(self.expect_ident("expected table alias after AS")?)
+        } else if self.is_bare_table_alias() {
+            Some(self.expect_ident("expected table alias")?)
+        } else {
+            None
+        };
+        Ok(TableRef { name, alias })
+    }
+
+    fn is_bare_table_alias(&self) -> bool {
+        // JOIN / WHERE / GROUP / ORDER are keywords, so a following Ident is an alias.
+        matches!(self.peek().kind, TokenKind::Ident(_))
+    }
+
+    fn parse_expr_list(&mut self) -> Result<Vec<Expr>, SqlError> {
+        let mut exprs = Vec::new();
+        loop {
+            exprs.push(self.parse_expr()?);
+            if self.eat(&TokenKind::Comma) {
+                continue;
+            }
+            break;
+        }
+        Ok(exprs)
+    }
+
+    fn parse_function_call(&mut self, name: Ident) -> Result<Expr, SqlError> {
+        let star = matches!(self.peek().kind, TokenKind::Star);
+        let mut args = Vec::new();
+        if star {
+            self.bump();
+        } else if !matches!(self.peek().kind, TokenKind::RightParen) {
+            args = self.parse_expr_list()?;
+        }
+        self.expect(
+            &TokenKind::RightParen,
+            "expected `)` after function arguments",
+        )?;
+        let span = name.span.merge(self.previous_span());
+        Ok(Expr::Call {
+            name,
+            args,
+            star,
+            span,
         })
     }
 
@@ -568,7 +653,9 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) => {
                 self.bump();
                 let ident = Ident::new(name, tok.span);
-                if self.eat(&TokenKind::Dot) {
+                if self.eat(&TokenKind::LeftParen) {
+                    self.parse_function_call(ident)
+                } else if self.eat(&TokenKind::Dot) {
                     let col = self.expect_ident("expected column name after `.`")?;
                     let span = ident.span.merge(col.span);
                     Ok(Expr::Qualified {
@@ -909,5 +996,39 @@ mod tests {
             select.where_clause,
             Some(Expr::IsNull { negated: true, .. })
         ));
+    }
+
+    #[test]
+    fn parse_join_group_by_and_count() {
+        let stmt = parse_one(
+            "SELECT o.dept, COUNT(*) AS n, SUM(o.amount)
+             FROM orders o
+             INNER JOIN items i ON o.id = i.order_id
+             WHERE o.amount > 0
+             GROUP BY o.dept
+             ORDER BY n DESC
+             LIMIT 5;",
+        )
+        .expect("parse");
+        let Statement::Select(select) = stmt else {
+            panic!("select");
+        };
+        assert_eq!(select.from.base.bind_name(), "o");
+        assert_eq!(select.from.joins.len(), 1);
+        assert_eq!(select.group_by.len(), 1);
+        assert!(matches!(
+            &select.items[1],
+            SelectItem::Expr {
+                expr: Expr::Call { star: true, .. },
+                alias: Some(a),
+            } if a.name == "n"
+        ));
+    }
+
+    #[test]
+    fn rejects_second_join() {
+        let err = parse("SELECT * FROM a JOIN b ON a.id = b.id JOIN c ON a.id = c.id;")
+            .expect_err("two joins");
+        assert!(err.to_string().contains("at most one INNER JOIN"));
     }
 }

@@ -15,8 +15,9 @@ pub mod token;
 
 pub use ast::{
     Assignment, BeginStmt, BinaryOp, ColumnDef, CommitStmt, CreateIndexStmt, CreateTableStmt,
-    DeleteStmt, Expr, Ident, InsertStmt, Literal, OrderBy, OrderDirection, RollbackStmt, Script,
-    SelectItem, SelectStmt, Statement, TypeName, UnaryOp, UpdateStmt,
+    DeleteStmt, Expr, FromClause, Ident, InsertStmt, JoinClause, JoinType, Literal, OrderBy,
+    OrderDirection, RollbackStmt, Script, SelectItem, SelectStmt, Statement, TableRef, TypeName,
+    UnaryOp, UpdateStmt,
 };
 pub use error::{format_context, SqlError};
 pub use lexer::tokenize;
