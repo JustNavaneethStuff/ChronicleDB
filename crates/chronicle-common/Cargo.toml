@@ -5,11 +5,16 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
+publish = false
 description = "Shared types, identifiers, values, and errors for ChronicleDB"
 readme = "README.md"
 
 [dependencies]
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
 
 [lints]
 workspace = true

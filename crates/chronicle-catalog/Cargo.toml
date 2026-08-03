@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
+publish = false
 description = "Schemas, tables, columns, and index metadata for ChronicleDB"
 readme = "README.md"
 

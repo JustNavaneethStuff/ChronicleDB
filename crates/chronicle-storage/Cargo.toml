@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
+publish = false
 description = "Page-based storage, file manager, and buffer pool for ChronicleDB"
 readme = "README.md"
 
@@ -13,6 +15,12 @@ chronicle-common = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+proptest = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "page_ops"
+harness = false
 
 [lints]
 workspace = true

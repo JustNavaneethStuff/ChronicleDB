@@ -164,7 +164,19 @@ fn read_exact<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+
+    fn arb_value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            Just(Value::Null),
+            any::<i64>().prop_map(Value::Integer),
+            any::<f64>().prop_map(Value::Float),
+            any::<bool>().prop_map(Value::Boolean),
+            "[\\x20-\\x7e]{0,24}".prop_map(Value::Text),
+        ]
+    }
 
     #[test]
     fn round_trip_all_types() {
@@ -180,5 +192,23 @@ mod tests {
         assert_eq!(decoded.len(), row.len());
         assert!(decoded[0].is_null());
         assert_eq!(&decoded[1..], &row[1..]);
+    }
+
+    proptest! {
+        #[test]
+        fn encode_decode_round_trip(row in prop::collection::vec(arb_value(), 0..8)) {
+            let bytes = encode_row(&row).expect("encode");
+            let decoded = decode_row(&bytes).expect("decode");
+            prop_assert_eq!(decoded.len(), row.len());
+            for (left, right) in decoded.iter().zip(row.iter()) {
+                match (left, right) {
+                    (Value::Null, Value::Null) => {}
+                    (Value::Float(a), Value::Float(b)) => {
+                        prop_assert_eq!(a.to_bits(), b.to_bits());
+                    }
+                    _ => prop_assert_eq!(left, right),
+                }
+            }
+        }
     }
 }

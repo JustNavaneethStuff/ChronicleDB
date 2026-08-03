@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
+publish = false
 description = "Transactions, locking, write-ahead logging, and recovery for ChronicleDB"
 readme = "README.md"
 

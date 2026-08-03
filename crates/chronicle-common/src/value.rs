@@ -123,7 +123,19 @@ impl fmt::Display for Value {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+
+    fn arb_value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            Just(Value::Null),
+            any::<i64>().prop_map(Value::Integer),
+            any::<f64>().prop_map(Value::Float),
+            any::<bool>().prop_map(Value::Boolean),
+            "[\\x20-\\x7e]{0,32}".prop_map(Value::Text),
+        ]
+    }
 
     #[test]
     fn null_is_never_equal() {
@@ -150,5 +162,42 @@ mod tests {
         assert_eq!(DataType::Integer.sql_name(), "INTEGER");
         assert_eq!(Value::Boolean(true).data_type(), Some(DataType::Boolean));
         assert_eq!(Value::Null.data_type(), None);
+    }
+
+    proptest! {
+        #[test]
+        fn null_never_equals_any_value(v in arb_value()) {
+            prop_assert_ne!(&Value::Null, &v);
+        }
+
+        #[test]
+        fn non_null_values_are_reflexive(v in arb_value()) {
+            prop_assume!(!matches!(v, Value::Null));
+            prop_assert_eq!(&v, &v);
+        }
+
+        #[test]
+        fn float_equality_matches_to_bits(a in any::<f64>(), b in any::<f64>()) {
+            let left = Value::Float(a);
+            let right = Value::Float(b);
+            prop_assert_eq!(left == right, a.to_bits() == b.to_bits());
+        }
+
+        #[test]
+        fn compatibility_matches_data_type(v in arb_value(), ty in prop_oneof![
+            Just(DataType::Integer),
+            Just(DataType::Float),
+            Just(DataType::Boolean),
+            Just(DataType::Text),
+        ]) {
+            let expected = match &v {
+                Value::Null => true,
+                Value::Integer(_) => ty == DataType::Integer,
+                Value::Float(_) => ty == DataType::Float,
+                Value::Boolean(_) => ty == DataType::Boolean,
+                Value::Text(_) => ty == DataType::Text,
+            };
+            prop_assert_eq!(v.is_compatible_with(ty), expected);
+        }
     }
 }

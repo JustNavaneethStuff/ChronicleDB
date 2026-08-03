@@ -11,3 +11,7 @@ Thumbs.db
 *.wal
 /data/
 /tmp/
+
+# Proptest failure persistence
+**/proptest-regressions/
+**/*.proptest-regressions

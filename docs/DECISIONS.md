@@ -97,3 +97,10 @@
 - **Context:** Need teaching-friendly multi-table queries and aggregates without a cost model or advanced join methods.
 - **Decision:** Support at most one `INNER JOIN ... ON` via nested loops; implement `COUNT`/`SUM`/`MIN`/`MAX` and `GROUP BY` with an in-memory hash aggregate; keep index pushdown for single-table filters only; defer `HAVING`, `AVG`, and outer/multi-joins.
 - **Consequences:** Clear operator pipeline in `EXPLAIN`; join/aggregate work is materializing and memory-bound; no join reordering.
+
+## ADR-0015: Property tests and workspace-only packaging
+
+- **Status:** Accepted (Phase 12)
+- **Context:** Hardening should catch invariants without claiming production packaging or crates.io distribution.
+- **Decision:** Add focused Proptest suites and Criterion microbenchmarks; ship an MIT `LICENSE`; set the real GitHub `repository` URL; mark all crates `publish = false` for workspace/`cargo install --path` use.
+- **Consequences:** Stronger regression signal on core codecs and the SQL frontend; no publish pipeline to maintain; benches are educational only.

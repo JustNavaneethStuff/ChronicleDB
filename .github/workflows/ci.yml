@@ -34,5 +34,8 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-features
 
+      - name: Bench compile
+        run: cargo bench --no-run -p chronicle-storage -p chronicle-db
+
       - name: Release build
         run: cargo build --workspace --release

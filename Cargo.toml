@@ -23,7 +23,7 @@ edition = "2021"
 license = "MIT"
 rust-version = "1.74"
 authors = ["ChronicleDB Contributors"]
-repository = "https://github.com/example/ChronicleDB"
+repository = "https://github.com/JustNavaneethStuff/ChronicleDB"
 
 [workspace.dependencies]
 chronicle-common = { path = "crates/chronicle-common" }
@@ -41,6 +41,8 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
+proptest = "1"
+criterion = "0.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -55,4 +57,3 @@ missing_panics_doc = "allow"
 must_use_candidate = "allow"
 return_self_not_must_use = "allow"
 doc_markdown = "allow"
-

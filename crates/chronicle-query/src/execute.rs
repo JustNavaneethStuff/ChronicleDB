@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chronicle_catalog::{fetch_row, names_eq, scan_table, Catalog, Table};
+use chronicle_catalog::{fetch_row, scan_table, Catalog, Table};
 use chronicle_common::{Error, Result, Value};
 use chronicle_index::{lookup_key, range_scan};
 use chronicle_sql::{Expr, OrderBy, OrderDirection, SelectItem};
@@ -254,8 +254,16 @@ fn build_iterator(
         } => {
             let mut left_iter = build_iterator(pool, catalog, left)?;
             let mut right_iter = build_iterator(pool, catalog, right)?;
-            let left_bindings = left_iter.bindings().to_vec();
-            let right_bindings = right_iter.bindings().to_vec();
+            let mut left_bindings = left_iter.bindings().to_vec();
+            let mut right_bindings = right_iter.bindings().to_vec();
+            // Apply join aliases on each side before merging so self-joins
+            // (same catalog table, distinct aliases) keep distinct binds.
+            if let Some(binding) = left_bindings.first_mut() {
+                binding.bind.clone_from(left_bind);
+            }
+            if let Some(binding) = right_bindings.first_mut() {
+                binding.bind.clone_from(right_bind);
+            }
             let left_width = left_iter.columns().len();
             let mut left_rows = Vec::new();
             while let Some(row) = left_iter.next_tuple(pool, catalog)? {
@@ -278,23 +286,9 @@ fn build_iterator(
 
             let mut bindings = left_bindings;
             let right_offset = left_width;
-            for mut b in right_bindings {
-                b.offset += right_offset;
-                // Prefer the join bind names from the plan.
-                if names_eq(&b.table, right_table) {
-                    b.bind.clone_from(right_bind);
-                }
-                bindings.push(b);
-            }
-            // Ensure bind names match join clause even for simple scans.
-            if let Some(b) = bindings.iter_mut().find(|b| names_eq(&b.table, left_table)) {
-                b.bind.clone_from(left_bind);
-            }
-            if let Some(b) = bindings
-                .iter_mut()
-                .find(|b| names_eq(&b.table, right_table))
-            {
-                b.bind.clone_from(right_bind);
+            for mut binding in right_bindings {
+                binding.offset += right_offset;
+                bindings.push(binding);
             }
 
             let mut joined = Vec::new();
