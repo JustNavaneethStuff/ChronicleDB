@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
+publish = false
 description = "Public library API for the ChronicleDB embedded database engine"
 readme = "README.md"
 
@@ -21,6 +23,11 @@ tracing = { workspace = true }
 [dev-dependencies]
 chronicle-test-support = { workspace = true }
 tempfile = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "sql_micro"
+harness = false
 
 [lints]
 workspace = true

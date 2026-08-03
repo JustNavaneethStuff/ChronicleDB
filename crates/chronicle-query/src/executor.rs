@@ -826,6 +826,34 @@ mod tests {
     }
 
     #[test]
+    fn self_join_aliases_resolve() {
+        let (_dir, mut pool, mut catalog, mut txns, mut snap, mut wal) = open_temp();
+        for sql in [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+            "INSERT INTO t VALUES (1, 'a'), (2, 'b');",
+        ] {
+            exec(&mut pool, &mut catalog, &mut txns, &mut snap, &mut wal, sql);
+        }
+        let ExecResult::Rows { rows, .. } = exec(
+            &mut pool,
+            &mut catalog,
+            &mut txns,
+            &mut snap,
+            &mut wal,
+            "SELECT a.name, b.name FROM t a INNER JOIN t b ON a.id = b.id ORDER BY a.name;",
+        ) else {
+            panic!("rows");
+        };
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Text("a".into()), Value::Text("a".into())],
+                vec![Value::Text("b".into()), Value::Text("b".into())],
+            ]
+        );
+    }
+
+    #[test]
     fn inner_join_and_grouped_sum() {
         let (_dir, mut pool, mut catalog, mut txns, mut snap, mut wal) = open_temp();
         for sql in [

@@ -2,11 +2,10 @@
 
 SQL lexer, parser, and abstract syntax tree for ChronicleDB.
 
-## Phase 2 status
-
 - Hand-written lexer with source spans
 - Recursive-descent statements + Pratt expressions
-- AST for `CREATE TABLE`, `INSERT`, and basic `SELECT`
+- AST for DDL/DML, transactions, `EXPLAIN`, joins, aggregates, and `GROUP BY`
 - Structured [`SqlError`](src/error.rs) diagnostics
+- Property test: arbitrary input never panics the lexer/parser
 
 Semantic analysis against the catalog is intentionally out of scope here.

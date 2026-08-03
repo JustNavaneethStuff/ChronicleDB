@@ -8,12 +8,13 @@ ChronicleDB is an educational embedded relational database engine built from fir
 
 Building a small database is one of the best ways to learn systems programming end to end: binary formats, buffer management, parsers, planners, concurrency, and recovery. ChronicleDB focuses on a coherent subset rather than cloning PostgreSQL or SQLite.
 
-## Feature status (Phase 10)
+## Feature status (Phase 12)
 
 | Area | Status |
 | --- | --- |
 | SQL lexer / parser | Done |
 | `CREATE` / `INSERT` / `SELECT` / `UPDATE` / `DELETE` | Done |
+| Aggregates / `GROUP BY` / single `INNER JOIN` | Done |
 | `CREATE [UNIQUE] INDEX` + PK indexes | Done |
 | Logical/physical plans + `EXPLAIN` | Done |
 | Index access paths for simple predicates | Done |
@@ -23,6 +24,7 @@ Building a small database is one of the best ways to learn systems programming e
 | B+ tree indexes (unique, splits, range) | Done |
 | `BEGIN` / `COMMIT` / `ROLLBACK` + table locks | Done |
 | WAL + redo recovery | Done |
+| Property tests + Criterion microbenchmarks | Done |
 
 ## Example (target experience)
 
@@ -37,7 +39,7 @@ INSERT INTO users VALUES (1, 'Asha', 'asha@example.com', true);
 SELECT id, name FROM users WHERE active = true ORDER BY name;
 ```
 
-Phase 10 adds write-ahead logging, commit flush, and crash-recovery redo.
+Phase 12 adds Proptest property tests, Criterion microbenchmarks, and packaging/docs hardening.
 
 ## Architecture
 
@@ -156,11 +158,11 @@ cargo build --workspace --release
 
 ## Benchmarks
 
-Criterion benchmarks will be added in Phase 12. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (placeholder).
+See [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Run with `cargo bench -p chronicle-storage -p chronicle-db`.
 
 ## Supported SQL matrix
 
-Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase 1: none executed.
+Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md).
 
 ## Known limitations
 
@@ -170,11 +172,12 @@ Documented in [docs/SQL_SUPPORT.md](docs/SQL_SUPPORT.md) as features land. Phase
 - Catalog must fit on a single page.
 - At most one `INNER JOIN`; no outer joins, `HAVING`, or `AVG` yet.
 - No `DROP TABLE` yet.
+- Educational project: crates are `publish = false` (workspace install only).
 - Not production-ready.
 
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md). Next: **Phase 12 — hardening**.
+See [docs/ROADMAP.md](docs/ROADMAP.md). Roadmap phases 1–12 are complete for the current teaching scope.
 
 ## License
 

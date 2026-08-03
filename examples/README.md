@@ -1,3 +1,9 @@
 # Examples
 
-Usage examples will be added once SQL execution works (Phase 3+).
+Runnable example:
+
+```bash
+cargo run -p chronicle-db --example basic
+```
+
+Source: `crates/chronicle-db/examples/basic.rs`.

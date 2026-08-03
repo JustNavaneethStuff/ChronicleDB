@@ -443,6 +443,8 @@ impl SlottedPage {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
     use chronicle_common::DEFAULT_PAGE_SIZE;
 
@@ -493,5 +495,48 @@ mod tests {
     fn rejects_truncated_page() {
         let err = SlottedPage::from_bytes(&[0_u8; 16]).unwrap_err();
         assert!(err.to_string().contains("too small") || err.to_string().contains("page_size"));
+    }
+
+    proptest! {
+        #[test]
+        fn insert_bytes_round_trip(
+            payloads in prop::collection::vec(prop::collection::vec(any::<u8>(), 1..48), 1..6)
+        ) {
+            // Empty records use length 0, which is the deleted-slot marker.
+            let mut page = SlottedPage::new_heap(PageId(7), 256).expect("page");
+            let mut slots = Vec::new();
+            for payload in &payloads {
+                match page.insert(payload) {
+                    Ok(slot) => slots.push((slot, payload.clone())),
+                    Err(_) => break,
+                }
+            }
+            prop_assume!(!slots.is_empty());
+            let bytes = page.clone().into_bytes().expect("bytes");
+            let restored = SlottedPage::from_bytes(&bytes).expect("restore");
+            for (slot, payload) in &slots {
+                prop_assert_eq!(restored.get(*slot).expect("get"), payload.as_slice());
+            }
+            restored.validate().expect("valid");
+        }
+
+        #[test]
+        fn checksum_rejects_single_bit_flip(
+            payload in prop::collection::vec(any::<u8>(), 1..32),
+            bit in 0u8..8
+        ) {
+            let mut page = SlottedPage::new_heap(PageId(8), 256).expect("page");
+            let _ = page.insert(&payload).expect("insert");
+            let mut bytes = page.into_bytes().expect("bytes");
+            // Flip a payload byte after the header so the page remains structurally readable
+            // enough for checksum validation to run.
+            let idx = PAGE_HEADER_LEN + 8;
+            if idx >= bytes.len() {
+                return Ok(());
+            }
+            bytes[idx] ^= 1 << (bit % 8);
+            let err = SlottedPage::from_bytes(&bytes).expect_err("corrupt");
+            prop_assert!(err.to_string().contains("checksum"));
+        }
     }
 }

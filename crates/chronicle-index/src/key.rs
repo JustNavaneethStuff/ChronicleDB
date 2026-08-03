@@ -119,3 +119,76 @@ fn restore_f64_bits(ordered: u64) -> u64 {
         !ordered
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn arb_non_null_value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            any::<i64>().prop_map(Value::Integer),
+            any::<f64>()
+                .prop_filter("finite", |v| v.is_finite())
+                .prop_map(Value::Float),
+            any::<bool>().prop_map(Value::Boolean),
+            "[\\x20-\\x7e]{0,24}".prop_map(Value::Text),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn encode_decode_round_trip(v in arb_non_null_value()) {
+            let encoded = encode_key(&v).expect("encode");
+            let decoded = decode_key_prefix(&encoded).expect("decode");
+            if let (Value::Float(a), Value::Float(b)) = (&v, &decoded) {
+                prop_assert_eq!(a.to_bits(), b.to_bits());
+            } else {
+                prop_assert_eq!(&decoded, &v);
+            }
+        }
+
+        #[test]
+        fn null_key_is_rejected(_x in 0u8..1) {
+            let err = encode_key(&Value::Null).expect_err("null");
+            prop_assert!(err.to_string().contains("NULL"));
+        }
+
+        #[test]
+        fn integer_order_preserved(a in any::<i64>(), b in any::<i64>()) {
+            let ea = encode_key(&Value::Integer(a)).expect("a");
+            let eb = encode_key(&Value::Integer(b)).expect("b");
+            prop_assert_eq!(compare_encoded_keys(&ea, &eb), a.cmp(&b));
+        }
+
+        #[test]
+        fn equal_length_text_order_preserved(
+            a in "[\\x20-\\x7e]{0,16}",
+            b in "[\\x20-\\x7e]{0,16}"
+        ) {
+            // TEXT keys are length-prefixed, so encoded order matches string order
+            // only when lengths are equal.
+            let len = a.len().min(b.len());
+            let a = &a[..len];
+            let b = &b[..len];
+            let ea = encode_key(&Value::Text(a.to_owned())).expect("a");
+            let eb = encode_key(&Value::Text(b.to_owned())).expect("b");
+            prop_assert_eq!(compare_encoded_keys(&ea, &eb), a.cmp(b));
+        }
+
+        #[test]
+        fn shorter_text_encodes_before_longer(short in "[\\x20-\\x7e]{0,8}", long in "[\\x20-\\x7e]{9,16}") {
+            let ea = encode_key(&Value::Text(short)).expect("short");
+            let eb = encode_key(&Value::Text(long)).expect("long");
+            prop_assert_eq!(compare_encoded_keys(&ea, &eb), std::cmp::Ordering::Less);
+        }
+
+        #[test]
+        fn boolean_order_preserved(a in any::<bool>(), b in any::<bool>()) {
+            let ea = encode_key(&Value::Boolean(a)).expect("a");
+            let eb = encode_key(&Value::Boolean(b)).expect("b");
+            prop_assert_eq!(compare_encoded_keys(&ea, &eb), a.cmp(&b));
+        }
+    }
+}

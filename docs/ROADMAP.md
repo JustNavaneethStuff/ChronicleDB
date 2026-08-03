@@ -65,15 +65,17 @@ Development proceeds in independently reviewable phases. The workspace must rema
 
 - [x] Log-before-data, commit flush, crash simulations
 
-## Phase 11 — Advanced queries (current)
+## Phase 11 — Advanced queries
 
 - [x] Aggregates (`COUNT` / `SUM` / `MIN` / `MAX`), `GROUP BY`
 - [x] Single `INNER JOIN ... ON` with table aliases
 - [x] Nested-loop join + hash aggregate physical operators
 
-## Phase 12 — Hardening
+## Phase 12 — Hardening (current)
 
-- Property tests, benchmarks, docs audit, packaging
+- [x] Proptest property tests (values, parse, pages, index keys)
+- [x] Criterion microbenchmarks
+- [x] Docs audit + MIT `LICENSE` + packaging metadata (`publish = false`)
 
 ## Fuzz-readiness
 

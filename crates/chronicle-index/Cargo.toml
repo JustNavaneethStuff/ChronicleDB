@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+repository.workspace = true
+publish = false
 description = "Disk-backed B+ tree indexes for ChronicleDB"
 readme = "README.md"
 
@@ -14,6 +16,7 @@ chronicle-storage = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true
